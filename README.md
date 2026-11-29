@@ -1,5 +1,113 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+# WorldTerrain for World of Warcraft: Forever
 
-# Mapa3d WOW
+WorldTerrain adds an interactive 3D terrain view to the native World Map. Open the map with **M** and choose **3D** to inspect mountain passes, follow a quest objective or find a recorded NPC sighting. Choose **2D** to return to the map and position you were browsing when the native map supports it.
 
-Created in [T3 Code](https://t3.codes).
+WorldTerrain **0.5.0** targets WoW: Forever **1.60.1.71139** (interface **16001**). This public repository contains the addon source, the attributed observation atlas, the asset build tools and tests. An installable package requires a local build from a copy of the game. The generated height grids, geometry and texture caches stay in your local build directory.
+
+## Install and use
+
+1. Build `WorldTerrain.zip` using the instructions below.
+2. Extract it into `World of Warcraft/_forever_/Interface/AddOns`. Check that the resulting path is `WorldTerrain/WorldTerrain.toc` inside `AddOns`.
+3. Enable **World Terrain** in the character's addon list. Restart a running client if it has yet to discover the folder.
+4. Open **M → 3D**. Left-drag to orbit and tilt, right-drag to pan, and use the mouse wheel or zoom buttons to change scale. **My location** centers on your character and **Reset** frames the region.
+
+The built addon runs inside the game without a companion program or other addons. The **Layers** controls select which pins appear. The map can show native and observed quest locations, recorded NPC encounters and optional data from [SnetForever](https://github.com/Davlain-Projects/SnetForever), Questie, RestedXP and TomTom. Look at the source on a pin to distinguish a confirmed quest location from a past sighting. WorldTerrain keeps its settings and your own observations in its SavedVariables.
+
+## Terrain coverage
+
+The targeted build covers **2,306 terrain tiles across 15 outdoor map spaces**. The first seven spaces are associated with native map views. The remaining spaces are selectable from the region menu and include terrain that may be inaccessible in play. Regional labels on the continents include Mount Hyjal, Riverglades and Shen'dralas.
+
+| Map space | Terrain tiles |
+| --- | ---: |
+| Eastern Kingdoms | 736 |
+| Kalimdor | 988 |
+| Zephras Isle | 72 |
+| Darkspear Islands | 25 |
+| Alterac Valley | 35 |
+| Warsong Gulch | 16 |
+| Arathi Basin | 16 |
+| Azshara Crater | 30 |
+| Eastern Plaguelands (Scarlet Raid Phase) | 12 |
+| Dalaran City | 16 |
+| Hyjal Crater | 35 |
+| Warsong Gulch (Winter) | 9 |
+| Battle for Gilneas | 16 |
+| Eastern Kingdoms Preserved | 60 |
+| Client map 3104 | 240 |
+
+Each tile uses a 65 × 65 height grid, with points about 8.33 yards apart and elevations stored in eighths of a yard. The client supplies the original overhead map texture. The viewer uses clean native ground art where available and feathers the scenery blend across terrain faces.
+
+## Surface detail and outdoor scenery
+
+Zooming in blends fine detail from grass, rock, dirt and cobblestone according to the local build's ground-layer data. A complete local build prepares 410 surface-detail textures with multiple resolutions for rendering at different distances. Of those, 405 retain their 1024 × 1024 source dimensions. The detail covers 2,033 tiles with ground-material layers. The other 273 tiles use the original overhead art. These textures improve surface detail while the height grid remains the same.
+
+The **Objects** control displays buildings, bridges and outdoor props using simplified exterior surfaces in the same camera as the terrain. The reference build draws **458,478 of 459,214 placements** from **5,712 static models**. The 736 other placements reference 36 assets that yielded no usable exterior surface, including collision-only barriers and animated effects. Close-up geometry preserves texture seams, distinguishes cutout foliage from solid materials and can display up to four higher-detail objects while the camera is still. The reference build has 4,904 additional high-detail meshes and a 513-texture scenery cache. At wider zoom or during a drag, the viewer reduces detail to keep the amount of drawing bounded.
+
+The navigation map covers outdoor scenery. Walkable interiors, separate dungeon floors, collision and underground corridors are outside its scope. Small ledges can fall between height samples, and overhead map art can show roof detail beneath the rendered building.
+
+## 3D NPCs and observations
+
+Under **Markers → 3D NPCs**, the client can render up to six creature models near recorded NPC positions. Up to two visible figures play their idle animation, with confirmed quest givers and objectives prioritized when they have a creature ID. If a creature cannot be resolved, a local build with verified display ID hints can try those hints. The ordinary marker remains available when the model cannot be shown or is obscured. The figures depict the associated creatures and the markers report the observed locations. Those positions can differ from the creature's current location or patrol.
+
+## Build a local package
+
+Run these commands from the repository root on Linux with Python 3.10 or newer, NumPy, Pillow, a C++ compiler, and the shared library from [CascLib](https://github.com/ladislav-zezula/CascLib). The `CLIENT` path is the installation root with `.build.info` and `Data`. Use a Linux-accessible copy of the target build. If a read-only mount fails to open through CascLib, use a writable copy of the archive because some CascLib builds try to open backing files read/write.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install numpy Pillow
+
+CLIENT=/absolute/path/to/World-of-Warcraft
+CASC_LIB=/absolute/path/to/libcasc.so
+BUILD="$PWD/build"
+ADDON="$BUILD/WorldTerrain"
+mkdir -p "$ADDON"
+find WorldTerrain -maxdepth 1 -type f -exec cp -t "$ADDON" {} +
+
+# The terrain export expects a fresh cache directory.
+python tools/read_client.py "$CLIENT" "$CASC_LIB" "$BUILD/terrain" --with-materials
+python tools/build_terrain.py "$BUILD/terrain" "$ADDON"
+python tools/material_layers.py --raw "$BUILD/terrain" --addon "$ADDON" --sample-side 8
+python tools/read_materials.py "$CLIENT" "$CASC_LIB" "$BUILD/ground-originals" --addon "$ADDON"
+python tools/pack_materials.py "$BUILD/ground-originals" --addon "$ADDON"
+
+# Generate the direct placements before exporting building attachments.
+python tools/scene_source.py "$CLIENT" "$CASC_LIB" "$BUILD/terrain" "$BUILD/direct" "$BUILD/models" --index-only
+python tools/scene_children.py "$CLIENT" "$CASC_LIB" "$BUILD/terrain" "$BUILD/children"
+python tools/scene_children.py --merge-indexes "$BUILD/direct" "$BUILD/children" "$BUILD/placements"
+bash tools/build_meshoptimizer.sh "$BUILD/meshopt"
+export WORLD_TERRAIN_MESHOPT="$BUILD/meshopt/libmeshopt.so"
+python tools/scene_source.py "$CLIENT" "$CASC_LIB" "$BUILD/terrain" "$BUILD/placements" "$BUILD/models" --near-models "$BUILD/near-models"
+python tools/pack_objects.py --placements "$BUILD/placements" --models "$BUILD/models" --near-models "$BUILD/near-models" --addon "$ADDON"
+
+# Use the repository's selection of frequently used scenery materials.
+awk -F, 'NR > 1 {print $1}' tools/scenery-materials-71139.csv > "$BUILD/scenery-ids.txt"
+python tools/read_materials.py "$CLIENT" "$CASC_LIB" "$BUILD/scenery-originals" --ids "$BUILD/scenery-ids.txt"
+python tools/scene_materials.py pack tools/scenery-materials-71139.csv "$BUILD/scenery-originals" --addon "$ADDON"
+
+# Supply a loadable placeholder when building without optional display ID hints.
+test -f "$ADDON/NPCProfiles.lua" || printf '%s\n' '-- Use native creature models.' > "$ADDON/NPCProfiles.lua"
+python tools/package_addon.py "$BUILD/WorldTerrain.zip" --addon "$ADDON"
+```
+
+If the client has legacy texture or model names, `material_layers.py` and `scene_children.py` accept a matching `--listfile` of `FileDataID;path` rows. The material export can retrieve missing files from Blizzard's archive using the content keys in your local client. Geometry conversion, material export and ZIP creation require room for temporary files. Keep the build directory and finished ZIP local.
+
+To include optional display ID hints, run `tools/build_npc_appearances.py` with the **71139** Creature and CreatureDisplayInfo tables, the **71139 esMX** and **70862 enUS** creature query caches, and `--output "$ADDON/NPCProfiles.lua"` before packaging. The client's native creature-model lookup remains active in either build. To regenerate the bundled observation atlas from its pinned upstream revision, run `python tools/build_atlas.py --cache "$BUILD/atlas-input" --output "$ADDON/AtlasData.lua"`.
+
+## Verify changes
+
+After installing the Python dependencies and Lua 5.1, run the tests from the repository root. The Python tests create their own terrain and scenery fixtures. Install `fast-simplification==0.2.0` to exercise the prototype mesh simplifier. Export `WORLD_TERRAIN_MESHOPT` as shown in the build instructions to exercise the current mesh simplifier with the pinned build-time library.
+
+```sh
+python -m pip install 'fast-simplification==0.2.0'
+export WORLD_TERRAIN_LUA="$(command -v lua5.1)"
+python -m unittest discover -s tests -p 'test_*.py'
+for test_name in atlas guides npc_models pins questie scene_lod snet viewer; do
+    "$WORLD_TERRAIN_LUA" "tests/test_${test_name}.lua"
+done
+```
+
+`tests/test_snet.lua` also accepts the path to an `AddOns` folder containing SnetForever and its Routes and Missions modules. The `test_world_map.lua` and `test_atlas_integration.lua` scenarios require a Forever profile of `wow-ui-sim` with the locally built addon installed. Use the live game to check the map's native rendering and cross-addon behavior.
+
+See the original [atlas attribution](WorldTerrain/ATLAS_NOTICE.txt) and the [project licensing notice](LICENSE.md). The data tools use the build-specific [Map table](https://wago.tools/db2/Map?build=1.60.1.71139), client map metadata and the native World of Warcraft API.

@@ -1,0 +1,75 @@
+name: Verification
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  maintainer-approval:
+    if: github.event_name == 'pull_request'
+    name: Maintainer approval
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    environment: maintainer-approval
+    steps:
+      - name: Record approval
+        run: echo "The protected environment recorded maintainer approval."
+
+  verify:
+    name: Verify (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux
+            runner: ubuntu-24.04
+          - platform: Windows
+            runner: windows-2025
+    env:
+      PYTHONUTF8: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - name: Use LF line endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: step-security/msvc-dev-cmd@22c98154b708dbd743e6f27a933cf6ceba3305c4 # v1.13.1
+        if: runner.os == 'Windows'
+      - uses: leafo/gh-actions-lua@32909a2dea0a48c433aec79e7fcd31b4cd55800f # v13.1.0
+        with:
+          luaVersion: "5.1.5"
+          buildCache: "false"
+      - name: Install Python test dependencies
+        run: python -m pip install numpy==2.5.5 Pillow==13.0.0 fast-simplification==0.2.0
+      - name: Build the native mesh test library
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bash tools/build_meshoptimizer.sh "$RUNNER_TEMP/worldterrain-meshopt"
+          echo "WORLD_TERRAIN_MESHOPT=$RUNNER_TEMP/worldterrain-meshopt/libmeshopt.so" >> "$GITHUB_ENV"
+      - name: Run asset-independent tests
+        shell: bash
+        run: |
+          lua -e 'assert(_VERSION == "Lua 5.1", "Lua 5.1 is required")'
+          python -m unittest discover -s tests -p 'test_*.py'
+          for test in atlas guides npc_models pins questie scene_lod snet viewer; do
+            lua "tests/test_${test}.lua"
+          done

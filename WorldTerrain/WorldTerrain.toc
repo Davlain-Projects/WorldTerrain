@@ -1,0 +1,25 @@
+## Interface: 16001
+## Title: World Terrain
+## IconTexture: 134269
+## Notes: Explore elevation on the world map in 3D.
+## Notes-esES: Explora el relieve del mapa del mundo en 3D.
+## Notes-esMX: Explora el relieve del mapa del mundo en 3D.
+## Version: 0.5.0
+## OptionalDeps: Questie, SnetForever, RXPGuides, TomTom
+## SavedVariables: WorldTerrainSettings, WorldTerrainAtlasObservations
+Data.xml
+Objects.xml
+SceneObjects.lua
+Details.xml
+MaterialFiles.lua
+SceneryMaterialFiles.lua
+Viewer.lua
+NPCProfiles.lua
+NPCModels.lua
+Pins.lua
+Questie.lua
+Guides.lua
+SNet.lua
+AtlasData.lua
+Atlas.lua
+Map.lua

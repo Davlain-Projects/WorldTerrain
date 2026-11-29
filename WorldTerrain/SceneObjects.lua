@@ -1,0 +1,267 @@
+local _, ns = ...
+
+local WORLD_TILES = 64
+local TILE_YARDS = 1600 / 3
+local RECORD_SIZE = 18
+local MAX_SCENERY_SPAN = 12
+local PROP_SPAN = 3
+local NEAR_MODEL_SPAN = 2
+local NEAR_MODEL_OFFSET = 4294967296
+local MAX_NEAR_OBJECTS = 4
+local DEFAULT_COLOR = 0x9A8C73
+local TO_RADIANS = math.pi / 18000
+local min, max, floor, abs = math.min, math.max, math.floor, math.abs
+local cos, sin, sqrt = math.cos, math.sin, math.sqrt
+local byte = string.byte
+
+local function signed16(value)
+    return value < 32768 and value or value - 65536
+end
+
+local function uint16(bytes, offset)
+    local low, high = byte(bytes, offset, offset + 1)
+    return low + 256 * high
+end
+
+local function uint32(bytes, offset)
+    local a, b, c, d = byte(bytes, offset, offset + 3)
+    return a + 256 * (b + 256 * (c + 256 * d))
+end
+
+local function keepCandidate(scene, limit, score, id, bytes, offset, x, y, height, scale)
+    local candidates = scene.candidates
+    local index = #candidates + 1
+    local candidate
+    if index > limit then
+        index = limit
+        candidate = candidates[index]
+        if score <= candidate.score then
+            return
+        end
+    else
+        candidate = scene.candidatePool[index]
+        if not candidate then
+            candidate = {}
+            scene.candidatePool[index] = candidate
+        end
+    end
+    while index > 1 and candidates[index - 1].score < score do
+        candidates[index] = candidates[index - 1]
+        index = index - 1
+    end
+    candidate.score, candidate.id, candidate.bytes, candidate.offset = score, id, bytes, offset
+    candidate.x, candidate.y, candidate.height, candidate.scale = x, y, height, scale
+    candidate.nearID, candidate.nearFaces = nil, nil
+    candidates[index] = candidate
+end
+
+local function scanPlacements(scene, camera, left, top, right, bottom, tiles, limit, project)
+    local drawProps = camera.span <= PROP_SPAN
+    local overhang = min(3, 1 + floor((ns.objectMaxRadius or 0) / TILE_YARDS))
+    local size = camera.scale / TILE_YARDS
+    local relevanceLimit = min(camera.halfWidth, camera.halfHeight) * 0.24
+    local models = ns.objectModels
+    for row = max(0, top - overhang), min(WORLD_TILES - 1, bottom - 1 + overhang) do
+        for column = max(0, left - overhang), min(WORLD_TILES - 1, right - 1 + overhang) do
+            local bytes = tiles[row * WORLD_TILES + column]
+            if bytes then
+                local drawTileProps = drawProps and row >= top - 1 and row <= bottom
+                    and column >= left - 1 and column <= right
+                for offset = 1, #bytes - RECORD_SIZE + 1, RECORD_SIZE do
+                    local id = uint32(bytes, offset)
+                    local model = models[id]
+                    local isBuilding = model and model.kind == "wmo"
+                    if model and not isBuilding and not drawTileProps and ns.objectBuildingsFirst then
+                        break
+                    end
+                    if model and (isBuilding or drawTileProps) then
+                        local scale = uint16(bytes, offset + 16) / 1024
+                        local radius = model.radius * scale * size
+                        if radius >= (isBuilding and 6 or 9) then
+                            local x = column + uint16(bytes, offset + 4) / (32 * TILE_YARDS)
+                            local y = row + uint16(bytes, offset + 6) / (32 * TILE_YARDS)
+                            local height = signed16(uint16(bytes, offset + 8)) / 8
+                            local screenX, screenY = project(camera, x, y, height)
+                            local dx, dy = screenX - camera.halfWidth, screenY - camera.halfHeight
+                            if abs(dx) <= camera.halfWidth + radius and abs(dy) <= camera.halfHeight + radius then
+                                local distance = (dx / camera.halfWidth) ^ 2 + (dy / camera.halfHeight) ^ 2
+                                -- Keep buildings near the camera target ahead
+                                -- of distant meshes with oversized bounds.
+                                local score = min(radius, relevanceLimit) * (isBuilding and 2 or 1)
+                                    / (1 + 5 * distance)
+                                keepCandidate(scene, limit, score, id, bytes, offset, x, y, height, scale)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function planNearModels(candidates, camera, budget)
+    local models = ns.objectModels
+    local pixelScale = camera.scale / TILE_YARDS
+    local hasUpgrade
+    for _, candidate in ipairs(candidates) do
+        local base = models[candidate.id]
+        local near = models[candidate.id + NEAR_MODEL_OFFSET]
+        local minimumRadius = base.kind == "wmo" and 48 or 32
+        if near and near.faceCount and base.faceCount and near.kind == base.kind
+            and near.faceCount > base.faceCount
+            and base.radius * candidate.scale * pixelScale >= minimumRadius then
+            hasUpgrade = true
+            break
+        end
+    end
+    if not hasUpgrade then return end
+
+    -- Reserve every baseline object before spending triangles on detail.
+    -- In a crowded view leave the existing baseline draw order in charge.
+    local available = budget
+    for _, candidate in ipairs(candidates) do
+        local faces = models[candidate.id].faceCount
+        if not faces then
+            local model = ns.GetObjectModel(candidate.id)
+            faces = model and #model.faces / 3 or 0
+        end
+        available = available - faces
+        if available <= 0 then return end
+    end
+    available = min(available, floor(budget * 0.4))
+    local upgrades = 0
+    for _, candidate in ipairs(candidates) do
+        local base = models[candidate.id]
+        local nearID = candidate.id + NEAR_MODEL_OFFSET
+        local near = models[nearID]
+        local minimumRadius = base.kind == "wmo" and 48 or 32
+        if near and near.faceCount and base.faceCount and near.kind == base.kind
+            and base.radius * candidate.scale * pixelScale >= minimumRadius then
+            local extra = near.faceCount - base.faceCount
+            if extra > 0 and extra <= available then
+                candidate.nearID, candidate.nearFaces = nearID, near.faceCount
+                upgrades, available = upgrades + 1, available - extra
+                if upgrades >= MAX_NEAR_OBJECTS or available == 0 then return end
+            end
+        end
+    end
+end
+
+local function projectVertices(points, candidate, model, camera, project, collectBounds)
+    local bytes, offset = candidate.bytes, candidate.offset
+    local rx = signed16(uint16(bytes, offset + 10)) * TO_RADIANS
+    local ry = signed16(uint16(bytes, offset + 12)) * TO_RADIANS
+    local rz = signed16(uint16(bytes, offset + 14)) * TO_RADIANS
+    local cx, sx = cos(rx), sin(rx)
+    local cy, sy = cos(ry), sin(ry)
+    local cz, sz = cos(rz), sin(rz)
+    local unitScale = candidate.scale / TILE_YARDS
+    local left, top, right, bottom = math.huge, math.huge, -math.huge, -math.huge
+
+    for index = 1, #model.vertices, 3 do
+        local pointIndex = (index + 2) / 3
+        local point = points[pointIndex]
+        if not point then
+            point = {}
+            points[pointIndex] = point
+        end
+        local x, y, z = model.vertices[index], model.vertices[index + 1], model.vertices[index + 2]
+        -- The client applies Rz(rotY) Ry(rotX) Rx(rotZ) in model space.
+        -- The first two axes then swap to east and south in the map grid.
+        local firstY, firstZ = cz * y - sz * z, sz * y + cz * z
+        local secondX, secondZ = cx * x + sx * firstZ, -sx * x + cx * firstZ
+        point.worldX = candidate.x + (sy * secondX + cy * firstY) * unitScale
+        point.worldY = candidate.y + (cy * secondX - sy * firstY) * unitScale
+        point.height = candidate.height + secondZ * candidate.scale
+        point.x, point.y, point.forward = project(camera, point.worldX, point.worldY, point.height)
+        if collectBounds then
+            left, right = min(left, point.worldX), max(right, point.worldX)
+            top, bottom = min(top, point.worldY), max(bottom, point.worldY)
+        end
+    end
+    return left, top, right, bottom
+end
+
+local function faceLight(a, b, c)
+    local x1, y1, z1 = (b.worldX - a.worldX) * TILE_YARDS, (b.worldY - a.worldY) * TILE_YARDS, b.height - a.height
+    local x2, y2, z2 = (c.worldX - a.worldX) * TILE_YARDS, (c.worldY - a.worldY) * TILE_YARDS, c.height - a.height
+    local nx, ny, nz = y1 * z2 - z1 * y2, z1 * x2 - x1 * z2, x1 * y2 - y1 * x2
+    local length = sqrt(nx * nx + ny * ny + nz * nz)
+    if length == 0 then
+        return 0
+    end
+    -- The east/south/up basis is left-handed. A front-facing cross product
+    -- points into the scene, so reverse it when evaluating the light.
+    return (0.48 * nx + 0.43 * ny - 0.76 * nz) / length
+end
+
+local function placeModel(points, candidate, model, camera, project, putFace, remaining, count, putFootprint)
+    local left, top, right, bottom = projectVertices(points, candidate, model, camera, project, putFootprint)
+    local previous = count
+    local textureIDs, uvs = model.textureIDs, model.uvs
+    local colors, materials, blendModes = model.colors, model.materials, model.blendModes
+    -- Legacy prototypes lack per-material modes. WMO alpha often stores
+    -- lighting data, while older props rely on blending for leaves.
+    local defaultBlend = ns.objectModels[candidate.id].kind == "wmo" and "DISABLE" or "BLEND"
+    for index = 1, #model.faces, 3 do
+        local a, b, c = points[model.faces[index]], points[model.faces[index + 1]], points[model.faces[index + 2]]
+        local area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        if abs(area) > 0.01 then
+            local faceIndex = (index + 2) / 3
+            local material = materials and byte(materials, faceIndex) or 1
+            local fileID = textureIDs and textureIDs[material]
+            if uvs and fileID and fileID > 0 then
+                local coordinate = (faceIndex - 1) * 6 + 1
+                a.u, a.v, b.u, b.v, c.u, c.v = unpack(uvs, coordinate, coordinate + 5)
+                if not c.v then
+                    fileID = nil
+                end
+            else
+                fileID = nil
+            end
+            -- Use either winding for prototypes with open roof, bridge or
+            -- foliage surfaces. Keep each texture coordinate with its vertex.
+            if area < 0 then
+                b, c = c, b
+            end
+            local blendMode = blendModes and blendModes[material] or defaultBlend
+            count = putFace(count, a, b, c, fileID,
+                colors and colors[material] or DEFAULT_COLOR, faceLight(a, b, c), blendMode)
+        end
+        if count >= remaining then
+            break
+        end
+    end
+    if count > previous and putFootprint then
+        putFootprint(left, top, right, bottom)
+    end
+    return count
+end
+
+function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dragging, budget, project, putFace, putFootprint)
+    local tiles = regionKey and ns.objectTiles and ns.objectTiles[regionKey]
+    if not tiles or not ns.objectModels or not ns.GetObjectModel or camera.span > MAX_SCENERY_SPAN
+        or left >= right or top >= bottom or budget < 1 then
+        return 0
+    end
+    for index = #scene.candidates, 1, -1 do
+        scene.candidates[index] = nil
+    end
+    scanPlacements(scene, camera, left, top, right, bottom, tiles, dragging and 24 or 44, project)
+    if not dragging and camera.span <= NEAR_MODEL_SPAN then
+        planNearModels(scene.candidates, camera, budget)
+    end
+    local count = 0
+    for _, candidate in ipairs(scene.candidates) do
+        local model = candidate.nearID and ns.GetObjectModel(candidate.nearID)
+        if not model or #model.faces ~= candidate.nearFaces * 3 then
+            model = ns.GetObjectModel(candidate.id)
+        end
+        -- Preserve complete silhouettes when nearing the shared draw limit.
+        if model and #model.faces / 3 <= budget - count then
+            local footprint = ns.objectModels[candidate.id].kind == "wmo" and putFootprint
+            count = placeModel(scene.points, candidate, model, camera, project, putFace, budget, count, footprint)
+        end
+    end
+    return count
+end

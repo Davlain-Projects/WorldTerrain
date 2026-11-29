@@ -1,0 +1,91 @@
+local _, ns = ...
+
+ns.objectModels = {}
+ns.objectModelBytes = {}
+ns.objectTiles = {}
+ns.objectMaxRadius = 0
+ns.objectBuildingsFirst = true
+
+local MODELS_IN_CACHE = 192
+local BLEND_MODES = { [0] = "DISABLE", [1] = "ALPHAKEY", [2] = "BLEND" }
+local cache, slots, nextSlot = {}, {}, 1
+local byte = string.byte
+
+local function readShorts(blob, offset, count, scale)
+    local values = {}
+    for index = 1, count do
+        local low, high = byte(blob, offset, offset + 1)
+        local number = low + high * 256
+        if scale then
+            if number >= 32768 then number = number - 65536 end
+            values[index] = number * scale
+        else
+            values[index] = number + 1
+        end
+        offset = offset + 2
+    end
+    return values, offset
+end
+
+function ns.GetObjectModel(fileID)
+    local loaded = cache[fileID]
+    if loaded then return loaded end
+    local metadata = ns.objectModels[fileID]
+    local blob = ns.objectModelBytes[fileID]
+    if not metadata or not blob then return end
+    local vertexCount = metadata.vertexCount
+    local faceCount = metadata.faceCount
+    local materialCount = metadata.materialCount
+    local oldLength = 6 * vertexCount + 19 * faceCount + 7 * materialCount
+    local hasBlends = #blob == oldLength + materialCount and materialCount > 0
+    if #blob ~= oldLength and not hasBlends then return end
+
+    local vertices, offset = readShorts(blob, 1, vertexCount * 3, metadata.vertexStep)
+    local faces
+    faces, offset = readShorts(blob, offset, faceCount * 3)
+
+    local colors = {}
+    for index = 1, materialCount do
+        local red, green, blue = byte(blob, offset, offset + 2)
+        colors[index] = red * 65536 + green * 256 + blue
+        offset = offset + 3
+    end
+    local materials = blob:sub(offset, offset + faceCount - 1)
+    offset = offset + faceCount
+
+    local textureIDs = {}
+    for index = 1, materialCount do
+        local a, b, c, d = byte(blob, offset, offset + 3)
+        textureIDs[index] = a + b * 256 + c * 65536 + d * 16777216
+        offset = offset + 4
+    end
+    local uvs, blendModes
+    uvs, offset = readShorts(blob, offset, faceCount * 6, metadata.uvStep)
+    if hasBlends then
+        blendModes = {}
+        for index = 1, materialCount do
+            local blendMode = BLEND_MODES[byte(blob, offset + index - 1)]
+            if not blendMode then return end
+            blendModes[index] = blendMode
+        end
+    end
+    local model = {
+        kind = metadata.kind,
+        radius = metadata.radius,
+        vertexCount = vertexCount,
+        faceCount = faceCount,
+        materialCount = materialCount,
+        vertices = vertices,
+        faces = faces,
+        colors = colors,
+        materials = materials,
+        textureIDs = textureIDs,
+        blendModes = blendModes,
+        uvs = uvs,
+    }
+    local old = slots[nextSlot]
+    if old then cache[old] = nil end
+    slots[nextSlot], cache[fileID] = fileID, model
+    nextSlot = nextSlot % MODELS_IN_CACHE + 1
+    return model
+end

@@ -1,0 +1,634 @@
+local methods = {}
+methods.__index = methods
+
+local function widget(parent, layer, sublevel)
+    return setmetatable({
+        parent = parent,
+        layer = layer,
+        sublevel = sublevel,
+        width = 880,
+        height = 530,
+        visible = true,
+        scripts = {},
+        textures = {},
+        children = {},
+    }, methods)
+end
+
+function CreateFrame(_, _, parent)
+    local frame = widget(parent)
+    if parent then
+        parent.children[#parent.children + 1] = frame
+    end
+    return frame
+end
+
+function methods:CreateTexture(_, layer, _, sublevel)
+    local texture = widget(self, layer, sublevel)
+    texture.blendMode = "BLEND"
+    texture.vertices = {}
+    self.textures[#self.textures + 1] = texture
+    return texture
+end
+
+function methods:CreateFontString()
+    return widget(self)
+end
+
+function methods:SetSize(width, height)
+    self.width, self.height = width, height
+end
+
+function methods:SetPoint(...)
+    self.point = { ... }
+end
+
+function methods:SetColorTexture(...)
+    self.color = { ... }
+    self.file = nil
+end
+function methods:SetVertexColor(...)
+    self.color = { ... }
+    self.gradient = nil
+    self.gradientAlpha = nil
+end
+function CreateColor(r, g, b, a)
+    return {
+        r = r, g = g, b = b, a = a,
+        SetRGBA = function(self, r, g, b, a)
+            self.r, self.g, self.b, self.a = r, g, b, a
+        end,
+    }
+end
+function methods:SetGradient(orientation, left, right)
+    assert(orientation == "HORIZONTAL")
+    assert(left.r == left.g and left.g == left.b and right.r == right.g and right.g == right.b)
+    self.gradient = { left.r, right.r }
+    self.gradientAlpha = { left.a, right.a }
+    local mean = (2 * left.r + right.r) / 3
+    self.color = { mean, mean, mean, (2 * left.a + right.a) / 3 }
+end
+function methods:SetTexture(file, horizontal, vertical, filter)
+    if file == 890103 and filter == "TRILINEAR" then
+        error("Filter unavailable in this fixture")
+    end
+    self.textureAsset = file
+    if type(file) == "string" then
+        file = tonumber(file:match("(%d+)$"))
+        if file == 890202 or file == 890302 or file == 56791 then return false end
+    elseif file == 56792 then
+        return false
+    end
+    self.file = file
+    self.wrapHorizontal, self.wrapVertical, self.filter = horizontal, vertical, filter
+    self.textureLoads = (self.textureLoads or 0) + 1
+    return file ~= 999
+end
+function methods:SetTexCoord(...) self.uv = { ... } end
+function methods:SetBlendMode(mode) self.blendMode = mode end
+function methods:SetText(value) self.text = value end
+function methods:SetTextColor() end
+function methods:SetClipsChildren(value) self.clips = value end
+function methods:SetAllPoints() end
+function methods:EnableMouse() end
+function methods:EnableMouseWheel() end
+function methods:SetSnapToPixelGrid() end
+function methods:SetTexelSnappingBias() end
+function methods:SetFrameLevel(value) self.level = value end
+function methods:GetFrameLevel() return self.level or 0 end
+function methods:GetSize() return self.width, self.height end
+function methods:GetWidth() return self.width end
+function methods:GetHeight() return self.height end
+function methods:GetLeft() return 0 end
+function methods:GetBottom() return 0 end
+function methods:GetEffectiveScale() return 1 end
+function methods:SetScript(event, handler) self.scripts[event] = handler end
+function methods:IsVisible() return self.visible end
+function methods:Show() self.visible = true end
+function methods:Hide() self.visible = false end
+
+function methods:SetVertexOffset(index, x, y)
+    assert(x == x and y == y and math.abs(x) < 1e6 and math.abs(y) < 1e6, "invalid vertex")
+    self.vertices[index] = { x, y }
+end
+
+local mouseX, mouseY, mouseButton = 440, 265
+function GetCursorPosition() return mouseX, mouseY end
+function IsMouseButtonDown(button) return mouseButton == button end
+
+local function heightBytes(height)
+    local unsigned = height % 65536
+    return string.char(unsigned % 256, math.floor(unsigned / 256))
+end
+
+local function fixture(samples, altitude)
+    local data = {}
+    for row = 0, samples - 1 do
+        for column = 0, samples - 1 do
+            data[#data + 1] = heightBytes(altitude(column, row))
+        end
+    end
+    return table.concat(data)
+end
+
+local tileKey = 21 * 64 + 14
+local ns = {
+    samples = 5,
+    terrain = {
+        hill = {
+            tiles = { [tileKey] = fixture(5, function(col, row) return -15 + col * 20 + row * 4 end) },
+            bounds = { [tileKey] = { -15, 81 } },
+        },
+        flat = {
+            tiles = { [tileKey] = fixture(5, function() return -50 end) },
+        },
+    },
+}
+assert(loadfile("WorldTerrain/SceneObjects.lua"))("WorldTerrain", ns)
+assert(loadfile("WorldTerrain/Viewer.lua"))("WorldTerrain", ns)
+local viewer = ns.CreateViewer(CreateFrame("Frame"))
+local centerX, centerY = 14.5 / 64, 21.5 / 64
+
+local function update()
+    local callback = viewer.scripts.OnUpdate
+    if callback then
+        callback(viewer, 1 / 20)
+    end
+end
+
+local function getFaces()
+    local faces = {}
+    for _, child in ipairs(viewer.children) do
+        for _, texture in ipairs(child.textures) do
+            if texture.visible and #texture.vertices == 4 and texture.width == 1 and texture.height == 1 then
+                local vertices = texture.vertices
+                faces[#faces + 1] = table.concat({
+                    vertices[1][1], vertices[1][2], vertices[2][1], vertices[2][2],
+                    vertices[3][1], vertices[3][2], vertices[4][1], vertices[4][2],
+                }, ",")
+            end
+        end
+    end
+    return faces
+end
+
+local function terrainTextures()
+    local textures = {}
+    for _, child in ipairs(viewer.children) do
+        for _, texture in ipairs(child.textures) do
+            if texture.visible and #texture.vertices == 4 and texture.width == 1 then
+                textures[#textures + 1] = texture
+            end
+        end
+    end
+    return textures
+end
+
+local function geometry()
+    return table.concat(getFaces(), "\n")
+end
+
+assert(viewer:SetTerrain("flat", centerX, centerY, 1))
+update()
+assert(#getFaces() == 32, "near view should render each cell's two faces")
+local flat = geometry()
+assert(viewer:SetTerrain("hill", centerX, centerY, 1))
+update()
+local hill = geometry()
+assert(hill ~= flat, "elevation changed only color instead of geometry")
+local x, y = viewer:ProjectMapPoint(14.75 / 64, 21.25 / 64)
+local expectedScale = math.min(880, 530 * 1.65)
+local expectedY = 265 + (0.25 * math.sin(math.rad(62)) + 16 / (1600 / 3) * math.cos(math.rad(62))) * expectedScale
+assert(x and math.abs(x - (440 + expectedScale * 0.25)) < 1e-5, "east should project screen right")
+assert(y and math.abs(y - expectedY) < 1e-5, "north and altitude should project screen up at true scale")
+assert(not viewer:ProjectMapPoint(0, 0), "a label on a missing tile should stay hidden")
+local left, top, right, bottom = viewer:GetVisibleTerrainBounds()
+assert(left == 14/64 and top == 21/64 and right == 15/64 and bottom == 22/64,
+    "visible bounds should match the tile used by the mesh")
+
+local redraws = 0
+viewer.OnViewChanged = function()
+    redraws = redraws + 1
+end
+
+viewer:Rotate(math.pi / 3, -0.2)
+update()
+local tilted = geometry()
+assert(tilted ~= hill and #tilted > 0, "rotation should change geometry")
+assert(redraws == 1, "view callback should follow changed terrain geometry")
+viewer:SetMarker(centerX, centerY)
+update()
+assert(geometry() == tilted, "moving marker changed the terrain mesh")
+assert(redraws == 1, "moving only the marker triggered a full redraw")
+viewer:Zoom(1.2)
+update()
+assert(geometry() ~= tilted, "zoom should change geometry")
+viewer:ResetView()
+update()
+assert(geometry() == hill, "reset should restore selected view")
+
+mouseX, mouseY = x, y
+viewer.scripts.OnMouseWheel(viewer, 1)
+viewer.scripts.OnMouseWheel(viewer, 1)
+update()
+local zoomedX, zoomedY = viewer:ProjectMapPoint(14.75 / 64, 21.25 / 64)
+assert(math.abs(zoomedX - x) < 1e-5 and math.abs(zoomedY - y) < 1e-5, "queued zoom drifted from the cursor")
+assert(viewer:GetViewSpan() < 1 / 1.31, "queued wheel ticks did not compound")
+
+viewer:ResetView()
+update()
+mouseButton = "RightButton"
+viewer.scripts.OnMouseDown(viewer, mouseButton)
+mouseX, mouseY = mouseX - 60, mouseY + 45
+update()
+local pannedX, pannedY = viewer:ProjectMapPoint(14.75 / 64, 21.25 / 64)
+assert(math.abs(pannedX - (x - 60)) < 1e-5 and math.abs(pannedY - (y + 45)) < 1e-5,
+    "panning should move projected features with the cursor")
+local centerAfterX, centerAfterY = viewer:GetViewCenter()
+assert(math.abs(centerAfterX - (centerX + 60 / (expectedScale * 64))) < 1e-6
+    and math.abs(centerAfterY - (centerY + 45 / (expectedScale * math.sin(math.rad(62)) * 64))) < 1e-6,
+    "the center for returning to the native map must use the panned world coordinates")
+viewer.scripts.OnMouseUp(viewer, mouseButton)
+
+mouseButton = "LeftButton"
+viewer.scripts.OnMouseDown(viewer, mouseButton)
+mouseX, mouseY = mouseX + 30, mouseY - 12
+update()
+assert(geometry() ~= hill, "drag should rotate the view")
+viewer.scripts.OnMouseUp(viewer, mouseButton)
+mouseButton = nil
+
+local sample = fixture(5, function() return -515 end)
+ns.terrain.global = { tiles = {}, bounds = {} }
+for index = 0, 64 * 64 - 1 do
+    ns.terrain.global.tiles[index] = sample
+    ns.terrain.global.bounds[index] = { -515, -515 }
+end
+assert(viewer:SetTerrain("global"))
+update()
+assert(#getFaces() == 8192, "overview should preserve every tile at world scale")
+viewer:Zoom(10000)
+viewer:Rotate(-math.pi / 4, -math.pi)
+update()
+assert(#getFaces() > 0 and #getFaces() <= 8192, "close tilted view exceeded the geometry budget")
+local yaw, elevation, pixelsPerYard = viewer:GetCameraOrientation()
+assert(math.abs(viewer:GetViewSpan() * (1600/3) - 40) < 1e-5
+    and math.abs(pixelsPerYard - expectedScale/40) < 1e-5 and yaw and elevation,
+    "camera's close bound or actor scale no longer uses physical ground dimensions")
+assert(viewer:FocusMapPoint(0.35, 0.55, 0.12))
+update()
+local focusedX, focusedY = viewer:GetViewCenter()
+local focusedYaw, focusedElevation = viewer:GetCameraOrientation()
+assert(focusedX == 0.35 and focusedY == 0.55 and viewer:GetViewSpan() == 0.12
+    and focusedYaw == yaw and focusedElevation == elevation, "NPC focus must preserve camera orientation")
+assert(not viewer:FocusMapPoint(-1, 0.55, 0.12), "invalid coordinates should not change the view")
+
+local centerOffset = heightBytes(math.floor(800 / 3 * 32 + 0.5))
+local zeroRotation = heightBytes(0)
+local house = {
+    vertices = { -20,-20,0, 20,-20,0, 20,-20,80, -20,-20,80, 20,20,80, -20,20,80 },
+    faces = { 1,2,3, 1,3,4, 4,3,5, 4,5,6 },
+    colors = { 0xBD8556 },
+    materials = string.char(1,1,1,1),
+    textureIDs = { 56789 },
+    uvs = { 0,0, 2,0, 2,1, 0,0, 2,1, 0,1, 0,1, 2,1, 2,2, 0,1, 2,2, 0,2 },
+}
+ns.samples = 17
+ns.terrain.scenery = {
+    tiles = { [tileKey] = fixture(17, function() return -50 end) },
+    textures = { [tileKey] = 23456 },
+    groundTextures = { [tileKey] = 23457 },
+}
+ns.objectModels = { [65]={ kind="wmo", radius=90 } }
+ns.GetObjectModel = function(id) if id == 65 then return house end end
+ns.objectTiles = { scenery = {
+    [tileKey] = string.char(65,0,0,0) .. centerOffset .. centerOffset .. heightBytes(-50 * 8)
+        .. zeroRotation .. zeroRotation .. zeroRotation .. heightBytes(1024),
+} }
+assert(viewer:SetTerrain("scenery", centerX, centerY, 1))
+viewer:Rotate(0.3, 0)
+update()
+local buildings, ground, minimap, alphaRamps = 0, 0, 0, 0
+local groundNodes = {}
+for _, texture in ipairs(terrainTextures()) do
+    if texture.file == 56789 then
+        buildings = buildings + 1
+        assert(texture.blendMode == "DISABLE" and texture.filter == "TRILINEAR",
+            "opaque scenery should ignore specular alpha and use mipmapped filtering")
+    end
+    if texture.file == 23457 then
+        ground = ground + 1
+        local l = texture.gradientAlpha and texture.gradientAlpha[1] or texture.color[4]
+        local r = texture.gradientAlpha and texture.gradientAlpha[2] or texture.color[4]
+        if l ~= r then alphaRamps = alphaRamps + 1 end
+        local vertices = texture.vertices
+        local points = {
+            { vertices[1][1], vertices[1][2]+1, l },
+            { vertices[2][1], vertices[2][2], l },
+            { vertices[3][1]+1, vertices[3][2]+1, r },
+        }
+        for _, point in ipairs(points) do
+            local key = string.format("%.5f,%.5f", point[1], point[2])
+            assert(not groundNodes[key] or math.abs(groundNodes[key]-point[3]) < 1e-5,
+                "ground patch has an opacity jump at a shared vertex")
+            groundNodes[key] = point[3]
+        end
+    end
+    if texture.file == 23456 then minimap = minimap + 1 end
+end
+assert(buildings == 4, "house walls and roof did not produce projected mesh faces")
+assert(ground > 0 and minimap > ground, "clean ground should cover the house footprint only")
+assert(alphaRamps > 1, "nearby building footprint should feather continuously at its boundaries")
+assert(viewer:ProjectMapPoint(centerX, centerY), "a roof hid an annotation on the terrain below")
+
+viewer:Rotate(0, math.rad(28))
+update()
+assert(not viewer:ProjectNPCPoint(centerX, centerY), "opaque roof did not hide the model on the interior floor")
+assert(viewer:ProjectNPCPoint(centerX, centerY, 85), "projection blocked an actor above the rooftop")
+assert(viewer:ProjectMapPoint(centerX, centerY), "scenery occlusion incorrectly hid the pin fallback")
+viewer:Rotate(0, -math.rad(28))
+update()
+
+ns.sceneryMaterials = { [56789] = 1, [56791] = 1, [56792] = 2, [56793] = 2 }
+for _, fixture in ipairs({
+    { 56789, "Interface\\AddOns\\WorldTerrain\\SceneryMaterials\\56789" },
+    { 56791, 56791 },
+    { 56792, "Interface\\AddOns\\WorldTerrain\\SceneryMaterials\\56792" },
+    { 56793, 56793 },
+}) do
+    house.textureIDs[1] = fixture[1]
+    viewer:Rotate(0.02, 0)
+    update()
+    local bound
+    for _, texture in ipairs(terrainTextures()) do
+        if texture.file == fixture[1] then
+            bound = texture
+            break
+        end
+    end
+    assert(bound and bound.textureAsset == fixture[2] and bound.filter == "TRILINEAR"
+        and bound.blendMode == "DISABLE", "scenery asset fallback changed precedence, filter or opacity")
+end
+house.textureIDs[1] = 56789
+ns.sceneryMaterials = nil
+
+local placement = ns.objectTiles.scenery[tileKey]
+ns.objectTiles.scenery[tileKey] = placement:sub(1, 12) .. heightBytes(9000) .. placement:sub(15)
+local scene = { candidates = {}, candidatePool = {}, points = {} }
+local camera = { span = 1, halfWidth = 440, halfHeight = 265, scale = 800 }
+ns.AppendScenery(scene, "scenery", camera, 14, 21, 15, 22, false, 10,
+    function(_, wx, wy)
+        return 440 + (wx - 14.5) * 800, 265 - (wy - 21.5) * 800, -wy
+    end,
+    function(count) return count + 1 end)
+local roofCorner = scene.points[3]
+local east = (roofCorner.worldX - 14.5) * (1600 / 3)
+local south = (roofCorner.worldY - 21.5) * (1600 / 3)
+assert(math.abs(east - 20) < 0.02 and math.abs(south - 20) < 0.02 and roofCorner.height == 30,
+    "placement rotation, horizontal axes and positive height did not match the verified game convention")
+ns.objectTiles.scenery[tileKey] = placement
+
+local builtGeometry = geometry()
+viewer:Rotate(math.pi / 3, -0.3)
+update()
+assert(geometry() ~= builtGeometry, "object mesh did not rotate with terrain")
+viewer:SetObjectsEnabled(false)
+update()
+for _, texture in ipairs(terrainTextures()) do
+    assert(texture.file ~= 56789, "scenery toggle left building texture active")
+    assert(texture.file == 23456, "scenery toggle did not restore the original minimap everywhere")
+end
+viewer:SetObjectsEnabled(true)
+update()
+
+ns.terrain.noCleanTexture = {
+    tiles = ns.terrain.scenery.tiles,
+    textures = ns.terrain.scenery.textures,
+    groundTextures = { [tileKey] = 999 },
+}
+ns.objectTiles.noCleanTexture = ns.objectTiles.scenery
+assert(viewer:SetTerrain("noCleanTexture", centerX, centerY, 1))
+update()
+for _, texture in ipairs(terrainTextures()) do
+    assert(texture.file == 23456 or texture.file == 56789 or texture.color[4] == 0,
+        "an unavailable clean-ground texture covered minimap art with a fallback polygon")
+end
+
+ns.samples = 5
+local tiled = fixture(5, function() return 40 end)
+ns.terrain.textured = { tiles = { [tileKey] = tiled }, textures = { [tileKey] = 12345 } }
+ns.terrain.textureMissing = { tiles = { [tileKey] = tiled }, textures = { [tileKey] = 999 } }
+assert(viewer:SetTerrain("textured", centerX, centerY, 1))
+update()
+local loaded = 0
+for _, texture in ipairs(terrainTextures()) do
+    assert(texture.file == 12345, "native minimap asset was not bound")
+    local vertices, uv = texture.vertices, texture.uv
+    local sceneX = { vertices[1][1], vertices[2][1], vertices[3][1] + 1, vertices[4][1] + 1 }
+    local sceneY = { vertices[1][2] + 1, vertices[2][2], vertices[3][2] + 1, vertices[4][2] }
+    assert(#uv == 8, "four texture corners must follow face geometry")
+    for vertex = 1, 4 do
+        local u = 0.5 + (sceneX[vertex] - 440) / expectedScale
+        local v = 0.5 - (sceneY[vertex] - 265) / (expectedScale * math.sin(math.rad(62)))
+        assert(math.abs(u - uv[2 * vertex - 1]) < 1e-5 and math.abs(v - uv[2 * vertex]) < 1e-5,
+            "tile texture was mirrored, rotated or cropped incorrectly")
+    end
+    loaded = loaded + texture.textureLoads
+end
+viewer:Rotate(0, 0.02)
+update()
+local reloaded = 0
+for _, texture in ipairs(terrainTextures()) do
+    reloaded = reloaded + texture.textureLoads
+end
+assert(reloaded == loaded, "changing pitch needlessly rebound unchanged source textures")
+
+local scheduledRelease
+C_Timer = {
+    After = function(delay, callback)
+        assert(delay > 0, "closed-map asset release should allow quick reopens")
+        scheduledRelease = callback
+    end,
+}
+viewer:Hide()
+viewer.scripts.OnHide(viewer)
+viewer:Show()
+assert(scheduledRelease)
+scheduledRelease()
+assert(terrainTextures()[1].file == 12345, "asset released after viewer had already opened again")
+viewer:Hide()
+viewer.scripts.OnHide(viewer)
+scheduledRelease()
+assert(not terrainTextures()[1].file, "long-hidden viewer kept native assets bound")
+viewer:Show()
+update()
+assert(terrainTextures()[1].file == 12345, "opening the viewer did not restore native assets")
+
+assert(viewer:SetTerrain("textureMissing", centerX, centerY, 1))
+update()
+for _, texture in ipairs(terrainTextures()) do
+    assert(not texture.file, "missing native asset did not restore fallback fill")
+    assert(texture.uv[1] == 0 and texture.uv[2] == 1 and texture.uv[3] == 0 and texture.uv[4] == 1,
+        "fallback inherited the previous terrain texture coordinates")
+end
+
+local detailSamples = 0
+ns.SampleTerrainDetail = function(region, key, u, v)
+    assert(region == "textured" and key == tileKey and u >= 0 and u < 1 and v >= 0 and v < 1)
+    detailSamples = detailSamples + 1
+    return 890101, 890102, 0.35, 128, 64
+end
+assert(viewer:SetTerrain("textured", centerX, centerY, 20))
+update()
+assert(detailSamples == 0, "world view began loading close-up materials")
+assert(viewer:SetTerrain("textured", centerX, centerY, 0.4))
+update()
+local surfaces = {}
+for _, texture in ipairs(terrainTextures()) do
+    local fileID = texture.file
+    surfaces[fileID] = texture
+    if fileID ~= 12345 then
+        assert(texture.wrapHorizontal == "REPEAT" and texture.wrapVertical == "REPEAT"
+            and texture.filter == "TRILINEAR", "native terrain detail needs repeated mipmapped UVs")
+    end
+end
+assert(detailSamples > 0 and surfaces[12345] and surfaces[890101] and surfaces[890102],
+    "close geometry should retain map art and both sampled materials")
+for _, index in ipairs({ 1, 3, 5, 7 }) do
+    assert(surfaces[890101].uv[index] == 128 * surfaces[12345].uv[index],
+        "layer one's texture scale lost its world-ground alignment")
+    assert(surfaces[890102].uv[index] == 64 * surfaces[12345].uv[index],
+        "crossfade layer did not retain its own scale")
+end
+local primary, secondary, original = surfaces[890101], surfaces[890102], surfaces[12345]
+assert(primary.blendMode == "DISABLE" and primary.color[4] == 1 and secondary.color[4] == 0.35,
+    "primary terrain material should ignore the native specular channel and leave a meaningful second layer")
+assert(original.color[4] >= 0.70 and original.color[4] < 0.98,
+    "material mix must leave a visible contribution from the original map")
+
+ns.bundledTerrainMaterials = { [890201] = true, [890202] = true }
+ns.SampleTerrainDetail = function() return 890201, 890202, 0.35, 128, 128 end
+viewer:Rotate(0.04, 0)
+update()
+local localTexture, nativeFallback
+for _, texture in ipairs(terrainTextures()) do
+    if texture.file == 890201 then localTexture = texture end
+    if texture.file == 890202 then nativeFallback = texture end
+end
+assert(localTexture and localTexture.textureAsset == "Interface\\AddOns\\WorldTerrain\\Materials\\890201"
+    and localTexture.filter == "TRILINEAR", "enabled local terrain material bound the wrong asset")
+assert(nativeFallback and nativeFallback.textureAsset == 890202 and nativeFallback.filter == "TRILINEAR",
+    "a missing local material must fall back to the native texture at its real UV scale")
+
+ns.bundledTerrainMaterials = { [890301] = true, [890302] = true }
+ns.bundledTerrainDetailGrain = true
+ns.SampleTerrainDetail = function() return 890301, 890302, 0.35, 128, 128 end
+viewer:Rotate(0.04, 0)
+update()
+local grainTexture, grainBase
+for _, texture in ipairs(terrainTextures()) do
+    if texture.file == 890301 then grainTexture = texture end
+    if texture.file == 12345 then grainBase = texture end
+    assert(texture.file ~= 890302, "a missing grain asset mistakenly used colored native diffuse")
+end
+assert(grainTexture and grainBase and grainTexture.blendMode == "BLEND"
+    and grainTexture.color[4] < 0.75 and grainBase.color[4] == 1,
+    "neutral grain should blend over fully visible map art without changing its colors or coordinates")
+ns.bundledTerrainDetailGrain = nil
+
+ns.SampleTerrainDetail = function() return 890103, 999, 0.4, 128, 128 end
+viewer:Rotate(0.04, 0)
+update()
+local fallback
+for _, texture in ipairs(terrainTextures()) do
+    if texture.file == 890103 then fallback = texture end
+    assert(texture.file or texture.color[4] == 0, "missing detail material overpainted map art")
+end
+assert(fallback and fallback.wrapHorizontal == "REPEAT" and fallback.wrapVertical == "REPEAT",
+    "falling back to the default filter must preserve ground texture wrapping")
+
+ns.SampleTerrainDetail = function() return 999, nil, 0, 128 end
+viewer:Rotate(0.04, 0)
+update()
+for _, texture in ipairs(terrainTextures()) do
+    assert(texture.file == 12345 and texture.color[4] == 1 and texture.uv[1] <= 1,
+        "unavailable terrain detail changed the original map's visibility or UVs")
+end
+
+ns.samples = 17
+ns.SampleTerrainDetail = nil
+ns.terrain.ridge = {
+    tiles = { [tileKey] = fixture(17, function(x, y)
+        return math.floor(165 * math.exp(-((x - 8) ^ 2 + (y - 7) ^ 2) / 19))
+    end) },
+    textures = { [tileKey] = 34567 },
+}
+assert(viewer:SetTerrain("ridge", centerX, centerY, 1))
+viewer:Rotate(0, math.rad(28))
+update()
+local shades = 0
+for _, texture in ipairs(terrainTextures()) do
+    assert(texture.file == 34567, "terrain lighting must preserve the original minimap asset")
+    if texture.gradient then
+        shades = shades + 1
+        assert(texture.gradient[1] >= .70 and texture.gradient[2] <= 1, "hillshade crushed or clipped tones")
+    end
+    local vertices, uv = texture.vertices, texture.uv
+    local pointX = { vertices[1][1], vertices[2][1], vertices[3][1]+1 }
+    local pointY = { vertices[1][2]+1, vertices[2][2], vertices[3][2]+1 }
+    for corner = 1, 3 do
+        assert(math.abs(uv[2*corner-1] - (0.5+(pointX[corner]-440)/expectedScale)) < 1e-5
+            and math.abs(uv[2*corner] - (0.5-(pointY[corner]-265)/expectedScale)) < 1e-5,
+            "orienting the shade ramp must retain terrain texture registration")
+    end
+end
+assert(shades > 20, "rounded terrain still uses only hard per-face lighting")
+assert(viewer:SetTerrain("ridge", centerX, centerY, 60))
+update()
+for _, texture in ipairs(terrainTextures()) do
+    assert(not texture.gradient, "world-scale draw should keep the original lightweight shading")
+end
+
+ns.terrain.sharedSlope = {
+    tiles = {
+        [tileKey] = fixture(17, function(x, y) return 10 * x + 2 * y end),
+        [tileKey + 1] = fixture(17, function(x, y) return 10 * (x + 16) + 2 * y end),
+    },
+    textures = { [tileKey] = 34567, [tileKey + 1] = 34568 },
+}
+assert(viewer:SetTerrain("sharedSlope", 15/64, centerY, 0.65))
+viewer:Rotate(0, math.rad(28))
+update()
+local leftTile, rightTile, lowest, highest = 0, 0, 1, 0
+for _, texture in ipairs(terrainTextures()) do
+    if texture.file == 34567 then leftTile = leftTile + 1 end
+    if texture.file == 34568 then rightTile = rightTile + 1 end
+    lowest, highest = math.min(lowest, texture.color[1]), math.max(highest, texture.color[1])
+end
+assert(leftTile > 0 and rightTile > 0 and highest - lowest < 1e-5,
+    "lighting a continuous slope must not introduce a seam between terrain tiles")
+
+assert(not viewer:SetTerrain("missing"))
+update()
+assert(#getFaces() == 0, "missing terrain should clear old faces")
+
+local precision = {
+    samples = 5,
+    heightUnit = 0.125,
+    terrain = {
+        fractional = {
+            tiles = { [tileKey] = fixture(5, function(col) return -15 + col * 2 end) },
+            bounds = { [tileKey] = { -15 * 0.125, -7 * 0.125 } },
+        },
+    },
+}
+assert(loadfile("WorldTerrain/Viewer.lua"))("WorldTerrain", precision)
+local precisionViewer = precision.CreateViewer(CreateFrame("Frame"))
+assert(precisionViewer:SetTerrain("fractional", centerX, centerY, 1))
+precisionViewer.scripts.OnUpdate(precisionViewer, 1 / 20)
+local _, fractionalY = precisionViewer:ProjectMapPoint(14.75 / 64, centerY)
+-- The sampled point is two eighths of a yard above the view center.
+local fractionalExpected = 265 + 0.25 * math.cos(math.rad(62)) * expectedScale / (1600 / 3)
+assert(fractionalY and math.abs(fractionalY - fractionalExpected) < 1e-5,
+    "fractional heights must stay in the same physical coordinates as map points")
+print("Renderer checks passed")

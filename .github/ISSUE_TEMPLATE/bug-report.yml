@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a reproducible problem in WorldTerrain.
+labels: [bug]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected component
+      options:
+        - In-game map or controls
+        - Terrain or scenery
+        - Quest or NPC markers
+        - Data preparation or packaging
+        - Unsure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: WorldTerrain version or commit and game client build
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include the region, zoom level, and optional addon involved when relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Sanitized evidence
+      description: Redact account and character details from logs and screenshots.

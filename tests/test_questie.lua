@@ -1,0 +1,121 @@
+local sources, changed = {}, 0
+local ns = {
+    RegisterPinProvider = function(name, callback) sources[name] = callback end,
+    InvalidatePins = function() changed = changed + 1 end,
+}
+local listeners = {}
+function CreateFrame()
+    return {RegisterEvent = function() end, SetScript = function(_, key, cb) listeners[key] = cb end}
+end
+assert(loadfile("WorldTerrain/Questie.lua"))("WorldTerrain", ns)
+local function pins()
+    local out = {}
+    sources.Questie({regionMapID=1414,zoneMapIDs={1411},uiMapID=1411}, function(pin) out[#out+1]=pin end)
+    return out
+end
+assert(#pins()==0)
+Questie={db={profile={enabled=true}},API={isReady=true},usedIcons={[7]="questTexture"}}
+local map={questIdFrames={[93]={a="QuestieFrame1",b="QuestieFrame2",c="QuestieFrame3",d="QuestieFrame4"}}}
+QuestieLoader={ImportModule=function(_,key) assert(key=="QuestieMap");return map end}
+QuestieFrame1={UiMapID=1411,x=32,y=65,miniMapIcon=false,data={Id=93,Type="available",Icon=7,Name="Example NPC",QuestData={name="Example quest"}}}
+QuestieFrame2={UiMapID=1411,x=32,y=65,miniMapIcon=true,data=QuestieFrame1.data}
+QuestieFrame3={UiMapID=1429,x=32,y=65,miniMapIcon=false,data=QuestieFrame1.data}
+QuestieFrame4={UiMapID=1411,x=32,y=65,miniMapIcon=false,hidden=true,data=QuestieFrame1.data}
+local p=pins()
+assert(#p==1 and p[1].questID==93 and p[1].kind=="start" and p[1].x==0.32 and p[1].texture=="questTexture")
+QuestieFrame1.data.Type="complete"
+assert(pins()[1].kind=="end")
+local patrol={uiMapId=1411,route="m_42:14:1",data={Name="Moving guard"},
+    points={{x=44,y=15},{x=45,y=16},{x=46,y=15}}}
+patrol.owner = { data = patrol.data }
+local paths={paths={[patrol]=true},WorldMapAlpha=function() return 1 end}
+QuestieLoader.ImportModule=function(_,name) return name=="QuestieWaypoints" and paths or map end
+local route=pins()
+assert(#route==4 and route[1].npcID==42 and route[2].x==0.45 and route[3].kind=="npc")
+paths.WorldMapAlpha=function() return nil end
+assert(#pins()==1)
+Questie.db.profile.enabled=false
+assert(#pins()==0)
+
+-- Questie 12.16 queues and reuses world pins. A recycled QuestieFrame can
+-- still be named by a stale quest row until that coroutine removes the row.
+local handlers, timers = {}, {}
+function hooksecurefunc(object, method, callback)
+    assert(type(object[method]) == "function")
+    handlers[method] = callback
+end
+C_Timer = { After = function(_, fn) timers[#timers + 1] = fn end }
+local publicQuest, ordinaryFrame = Questie, QuestieFrame1
+publicQuest.db.profile.enabled = true
+publicQuest.db.profile.enableMapIcons = true
+ordinaryFrame._loaded = true
+ordinaryFrame.data.Type = "monster"
+ordinaryFrame.data.ObjectiveTargetId = 42
+ordinaryFrame.AreaID = 14
+ordinaryFrame.data.ObjectiveData = {
+    spawnList = { [42] = { Id = 42, TooltipKey = "m_42", Spawns = { [14] = {{32,65}} } } },
+}
+local otherRef = {}
+local stale = { UiMapID = 1411, x = 21, y = 50, data = {Id = 321, Name = "Other addon"}, _loaded = true }
+local realOwnerPins = { [ordinaryFrame] = true }
+local dragonPins = {
+    worldmapPinRegistry = { [publicQuest] = realOwnerPins, [otherRef] = { [stale] = true } },
+    worldmapPins = { [ordinaryFrame] = {uiMapID = 1411}, [stale] = {uiMapID = 1411} },
+    AddWorldMapIconMap = function() end, RemoveWorldMapIcon = function() end,
+}
+QuestieLoader.ImportModule = function(_, key)
+    if key == "QuestieMap" then return map end
+    if key == "HBDPins" then return dragonPins end
+end
+local port = pins()
+assert(#port == 1 and port[1].npcID == 42 and port[1].modelNPC, "verified quest NPC lost its identity")
+ordinaryFrame.x = 33
+assert(pins()[1].npcID == nil, "dungeon proxy must keep marker without inventing a body")
+ordinaryFrame.x = 32
+ordinaryFrame._needsUnload = true
+assert(#pins() == 0, "queued obsolete markers must disappear immediately")
+ordinaryFrame._needsUnload = nil
+publicQuest.db.profile.enableMapIcons = false
+assert(#pins() == 0, "3D must follow Questie world map visibility")
+publicQuest.db.profile.enableMapIcons = true
+realOwnerPins[ordinaryFrame] = nil
+assert(#pins() == 0, "an unloaded frame cannot be revived from the quest id table")
+realOwnerPins[ordinaryFrame] = true
+
+handlers.AddWorldMapIconMap(dragonPins, otherRef, stale)
+assert(#timers == 0, "do not subscribe to unrelated addons' map activity")
+local beforeQueue = changed
+handlers.AddWorldMapIconMap(dragonPins, publicQuest, ordinaryFrame)
+handlers.AddWorldMapIconMap(dragonPins, publicQuest, ordinaryFrame)
+handlers.RemoveWorldMapIcon(dragonPins, publicQuest, ordinaryFrame)
+assert(#timers == 1 and changed == beforeQueue, "only one invalidation for a Questie update burst")
+timers[1]()
+assert(changed == beforeQueue + 1, "the actual draw queue and removal must invalidate 3D pins")
+
+local wrong = { UiMapID = 1429, x = 32, y = 65, data = ordinaryFrame.data }
+dragonPins.worldmapPins[ordinaryFrame].uiMapID = wrong.UiMapID
+assert(#pins() == 0, "a reused frame whose map differs from the registry is stale")
+dragonPins.worldmapPins[ordinaryFrame].uiMapID = 1411
+ordinaryFrame.texture = { GetAtlas = function() return "QuestNormal" end }
+assert(pins()[1].atlas == "QuestNormal", "preserve the native atlas when provided")
+
+local quest = ordinaryFrame.data.QuestData
+local npc = {id = 42, name = ordinaryFrame.data.Name, spawns = { [14] = {{32,65}} }}
+local lookup = {GetNPC = function(_, id) if id == npc.id then return npc end end}
+QuestieLoader.ImportModule = function(_, key)
+    if key == "HBDPins" then return dragonPins end
+    if key == "QuestieDB" then return lookup end
+end
+quest.Finisher = {NPC = {42}}
+ordinaryFrame.data.Type = "available"
+assert(pins()[1].npcID == nil, "a finisher must not be inferred as a quest giver")
+quest.Starts = {NPC = {42}}
+assert(pins()[1].npcID == 42, "use the quest's verified outdoor starter")
+ordinaryFrame.data.StarterInDungeon = true
+assert(pins()[1].npcID == nil, "Questie placed a proxy at a dungeon entrance")
+ordinaryFrame.data.StarterInDungeon = nil
+ordinaryFrame.data.Type = "complete"
+assert(pins()[1].npcID == 42, "use the quest's verified outdoor finisher")
+Questie.API = "unrecognized API"
+assert(#pins() == 0, "a changed Questie API must degrade harmlessly")
+print("Questie adapter: absent, version changes, native art, visibility, deferred lifecycle, stale frames and confirmed NPCs passed")

@@ -1,0 +1,19 @@
+World Terrain atlas data
+
+Data from Efficient Games (https://efficient.games), licensed under
+Creative Commons Attribution 4.0 International:
+https://creativecommons.org/licenses/by/4.0/
+
+Source and revision:
+https://github.com/JIVESCORP/eg-link-output-wowf/tree/62b0bbc6786fb719ace03c57b39f3255e908f06f
+
+World Terrain converts sparse player observations from Forever release builds
+1.60.1.70790 through 1.60.1.71139 into a reduced, deduplicated pin dataset.
+The companion generator is tools/build_atlas.py. Points record observations
+near interactions, encounters or quest progress. NPCs can move, and older
+observations can differ from current game behavior. The build is in the tooltip.
+Observed quest starts have unconfirmed availability for the current character.
+
+World of Warcraft and in-game names are the property of Blizzard Entertainment.
+The CC BY 4.0 license covers the Efficient Games compilation and contributed
+observations. The addon displays current quest titles from the client.
