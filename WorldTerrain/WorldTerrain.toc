@@ -13,6 +13,7 @@ SceneObjects.lua
 Details.xml
 MaterialFiles.lua
 SceneryMaterialFiles.lua
+PaintedMap.lua
 Viewer.lua
 NPCProfiles.lua
 NPCModels.lua

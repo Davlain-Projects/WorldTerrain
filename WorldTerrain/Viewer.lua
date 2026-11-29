@@ -279,7 +279,7 @@ local function placeFace(faces, pool, count, camera, a, b, c, eastRise, southRis
     face.fileID = fileID
     face.modelColor = modelColor
     face.blendMode = blendMode
-    face.terrainTile, face.surface, face.detail = nil, nil, nil
+    face.terrainTile, face.surface, face.detail, face.painted = nil, nil, nil, nil
     face.fallbackFileID, face.opacity, face.opacityRight, face.partialShape = nil, nil, nil, nil
     face.detailLayer, face.detailStrength = nil, nil
     face.reliefLeft, face.reliefRight = nil, nil
@@ -872,6 +872,11 @@ local function updateMesh(state)
     until step > intervals
     local terrainCount = count
     lightTerrainMesh(state, terrainCount)
+    local painted = false
+    if state.mapStyle == "painted" and ns.ApplyPaintedCartography then
+        count, painted = ns.ApplyPaintedCartography(state, terrainCount, count, MAX_FACES)
+    end
+    state.paintedActive = painted
     local scenery = 0
     if state.objectsEnabled and ns.AppendScenery then
         state.terrainFaceCount = count
@@ -880,7 +885,7 @@ local function updateMesh(state)
         local groundStart = high and HIGH_GROUND_START_PIXELS_PER_YARD or GROUND_START_PIXELS_PER_YARD
         local detailScale = clamp((camera.scale / TILE_YARDS - groundStart)
             / (GROUND_FULL_PIXELS_PER_YARD - groundStart), 0, 1)
-        if terrain.hasCleanGround and detailScale > 0 then
+        if not painted and terrain.hasCleanGround and detailScale > 0 then
             state.groundStrength = detailScale * detailScale * (3 - 2 * detailScale)
             for _, bin in pairs(state.groundFootprints) do
                 bin.count = 0
@@ -901,7 +906,7 @@ local function updateMesh(state)
             count = replaceStampedGround(state, terrainCount, count, capacity)
         end
     end
-    if opacity >= 0.025 and count < MAX_FACES then
+    if not painted and opacity >= 0.025 and count < MAX_FACES then
         count = addTerrainDetail(state, terrainCount, count, min(detailCapacity, MAX_FACES - count), opacity)
     end
     for index = count + 1, lastCount do
@@ -1073,7 +1078,14 @@ local function applyFaceMaterial(state, index, texture, face)
             material.cu, material.cv = face.cu, face.cv
         end
         local shade
-        if state.highDetail then
+        if face.painted then
+            if state.viewMode == "2d" then
+                shade = 0.90 + 0.10 * clamp(face.light, 0, 1)
+            else
+                local normLight = clamp((face.light + 0.25) / 1.25, 0, 1)
+                shade = 0.72 + 0.28 * normLight
+            end
+        elseif state.highDetail then
             if state.viewMode == "2d" then
                 shade = 0.84 + 0.16 * clamp(face.light, 0, 1)
             else
@@ -1524,6 +1536,8 @@ function ns.CreateViewer(parent)
         terrainCache = {},
         objectsEnabled = true,
         highDetail = false,
+        mapStyle = "satellite",
+        paintedActive = false,
         scenery = { candidates = {}, candidatePool = {}, points = {} },
         groundFootprints = {},
         groundWeights = {},
@@ -1679,6 +1693,23 @@ function ns.CreateViewer(parent)
 
     function frame:IsHighDetail()
         return state.highDetail == true
+    end
+
+    function frame:SetMapStyle(style)
+        local normalized = style == "painted" and "painted" or "satellite"
+        if state.mapStyle ~= normalized then
+            state.mapStyle = normalized
+            state.dirty = true
+        end
+        return normalized
+    end
+
+    function frame:GetMapStyle()
+        return state.mapStyle
+    end
+
+    function frame:IsPaintedMapActive()
+        return state.paintedActive == true
     end
 
     function frame:ProjectMapPoint(x, y, skipOcclusion, heightAboveGround)

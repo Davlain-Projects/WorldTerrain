@@ -45,6 +45,7 @@ local text = spanish and {
         zoneCard = "Tarjeta de zona",
         allFactions = "Mostrar ambas facciones",
         highDetail = "Detalle alto (terreno y casas)",
+        paintedMap = "Mapa detallado de Blizzard en 3D",
     },
     pinKinds = {
         quest = "Misión activa",
@@ -117,6 +118,7 @@ local text = spanish and {
         zoneCard = "Zone Info Card",
         allFactions = "Show All Factions",
         highDetail = "High detail (terrain & houses)",
+        paintedMap = "Blizzard detailed map in 3D",
     },
     pinKinds = {
         quest = "Active quest",
@@ -543,6 +545,10 @@ local function highDetailEnabled()
     return type(WorldTerrainSettings) ~= "table" or WorldTerrainSettings.highDetail ~= false
 end
 
+local function paintedMapEnabled()
+    return type(WorldTerrainSettings) ~= "table" or WorldTerrainSettings.paintedMap ~= false
+end
+
 local function savedViewMode()
     if type(WorldTerrainSettings) == "table" and WorldTerrainSettings.viewMode == "2d" then
         return "2d"
@@ -659,7 +665,8 @@ local function attachZoneLabels(viewer, getActiveRegion, hasPinInRect)
     local function showVisibleLabels()
         local region = getActiveRegion()
         local span = viewer:GetViewSpan()
-        if not region or not span or span < 1.2 then
+        if not region or not span or span < 1.2
+            or (viewer.IsPaintedMapActive and viewer:IsPaintedMapActive() and span < 5) then
             return 0, 0
         end
         local width, height = viewer:GetSize()
@@ -1023,6 +1030,29 @@ local function installOnMap(map, buttonAnchor, canvas)
     end
     updateHighDetail()
 
+    local function updateMapStyle()
+        if viewer.SetMapStyle then
+            viewer:SetMapStyle(paintedMapEnabled() and "painted" or "satellite")
+        end
+    end
+    updateMapStyle()
+
+    -- OpenMap-style floating top-center active zone & level banner.
+    local zoneBanner = CreateFrame("Frame", "WorldTerrainZoneBanner", viewer)
+    zoneBanner:SetPoint("TOP", viewer, "TOP", 0, -8)
+    zoneBanner:SetSize(220, 22)
+    if zoneBanner.SetFrameLevel and viewer.GetFrameLevel then
+        zoneBanner:SetFrameLevel(viewer:GetFrameLevel() + 14)
+    end
+    local zoneBannerBg = zoneBanner:CreateTexture(nil, "BACKGROUND")
+    zoneBannerBg:SetAllPoints()
+    zoneBannerBg:SetColorTexture(0.05, 0.04, 0.03, 0.68)
+    local zoneBannerText = zoneBanner:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    zoneBannerText:SetPoint("CENTER", zoneBanner, "CENTER", 0, 0)
+    zoneBannerText:SetShadowColor(0, 0, 0, 1)
+    zoneBannerText:SetShadowOffset(1, -1)
+    zoneBanner:Hide()
+
     local function updateObjects()
         if viewer.SetObjectsEnabled then
             local enabled = objectsEnabled()
@@ -1095,6 +1125,13 @@ local function installOnMap(map, buttonAnchor, canvas)
             WorldTerrainSettings.highDetail = not highDetailEnabled()
             updateHighDetail()
         end
+        local function togglePaintedMap()
+            if type(WorldTerrainSettings) ~= "table" then
+                WorldTerrainSettings = {}
+            end
+            WorldTerrainSettings.paintedMap = not paintedMapEnabled()
+            updateMapStyle()
+        end
         local function toggleWithRedraw(key)
             addon.TogglePinLayer(key)
             if key == "zoneCard" and zoneCard and not addon.IsPinLayerEnabled("zoneCard") then
@@ -1123,6 +1160,9 @@ local function installOnMap(map, buttonAnchor, canvas)
                 end
                 if menu.CreateDivider then menu:CreateDivider() end
                 if menu.CreateTitle then menu:CreateTitle(text.layerSections.map) end
+                if viewer.SetMapStyle then
+                    menu:CreateCheckbox(text.filters.paintedMap, paintedMapEnabled, togglePaintedMap)
+                end
                 if viewer.SetHighDetail then
                     menu:CreateCheckbox(text.filters.highDetail, highDetailEnabled, toggleHighDetail)
                 end
@@ -1202,11 +1242,37 @@ local function installOnMap(map, buttonAnchor, canvas)
         elseif ZoneInfo and viewer.GetViewCenter then
             local vx, vy = viewer:GetViewCenter()
             if vx and vy then
-                hoverZoneID = ZoneInfo.FindZoneAtPoint(activeRegion, vx, vy, pinGridPosition)
+                hoverZoneID, hoverZoneName = ZoneInfo.FindZoneAtPoint(activeRegion, vx, vy, pinGridPosition)
             end
         end
 
         coordsText:SetText(table.concat(parts, "   |   "))
+
+        if hoverZoneID and ZoneInfo then
+            local info = mapInfo(hoverZoneID)
+            local label = (info and plain(info.name) and type(info.name) == "string" and info.name ~= "" and info.name)
+                or hoverZoneName
+            if label and label ~= "" then
+                local meta = ZoneInfo.GetZoneMeta(hoverZoneID)
+                local bannerLabel = label
+                local r, g, b = 1.00, 0.90, 0.62
+                if meta and not meta.city and meta.min and meta.max then
+                    local lstr, lr, lg, lb = ZoneInfo.FormatLevelRange(meta.min, meta.max, ZoneInfo.GetPlayerLevel())
+                    if lstr then
+                        local hex = ("|cff%02x%02x%02x"):format(math.floor(lr * 255 + 0.5), math.floor(lg * 255 + 0.5), math.floor(lb * 255 + 0.5))
+                        bannerLabel = label .. " " .. hex .. "(" .. lstr .. ")|r"
+                    end
+                end
+                zoneBannerText:SetText(bannerLabel)
+                zoneBannerText:SetTextColor(r, g, b)
+                zoneBanner:SetWidth(math.max(120, (zoneBannerText:GetStringWidth() or 120) + 24))
+                zoneBanner:Show()
+            else
+                zoneBanner:Hide()
+            end
+        else
+            zoneBanner:Hide()
+        end
 
         if zoneCard then
             local cardEnabled = not addon.IsPinLayerEnabled or addon.IsPinLayerEnabled("zoneCard")
@@ -1309,6 +1375,7 @@ local function installOnMap(map, buttonAnchor, canvas)
         if zoneCard then
             zoneCard:Clear()
         end
+        zoneBanner:Hide()
         if pinLayer then
             pinLayer:Clear()
         end
@@ -1328,6 +1395,7 @@ local function installOnMap(map, buttonAnchor, canvas)
         else
             applyViewMode(savedViewMode(), false)
             updateHighDetail()
+            updateMapStyle()
             updateObjects()
             openSelectedMap(map:GetMapID(), true)
             overlay:Show()

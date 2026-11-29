@@ -678,7 +678,7 @@ function addon.CreateRouteOverlay(viewer)
                         if gx then
                             local sx, sy = project(viewer, gx, gy, 24)
                             if sx and prevX then
-                                drawSegment(prevX, prevY, sx, sy, r, g, b, 0.48, 1.5)
+                                drawSegment(prevX, prevY, sx, sy, r, g, b, 0.34, 1.4)
                             end
                             prevX, prevY = sx, sy
                         else
@@ -707,7 +707,7 @@ function addon.CreateRouteOverlay(viewer)
                             if gx then
                                 local sx, sy = project(viewer, gx, gy, lift)
                                 if sx and prevX then
-                                    drawSegment(prevX, prevY, sx, sy, r, g, b, 0.58, 1.7)
+                                    drawSegment(prevX, prevY, sx, sy, r, g, b, 0.44, 1.5)
                                 end
                                 prevX, prevY = sx, sy
                             else
