@@ -68,6 +68,7 @@ function methods:SetMouseClickEnabled(v) self.clickEnabled = v end
 function methods:SetPassThroughButtons(...) self.passthrough = { ... } end
 function methods:SetColorTexture(r, g, b, a) self.color = { r, g, b, a } end
 function methods:SetTexture(tex) self.texture = tex return true end
+function methods:SetVertexColor(r, g, b, a) self.vertexColor = { r, g, b, a } end
 function methods:SetAtlas(atlas) self.atlas = atlas end
 function methods:SetThickness(t) self.thickness = t end
 function methods:SetStartPoint(...) self.startPoint = { ... } end
@@ -173,7 +174,7 @@ assert(hasDeadmines and hasSentinel and hasJangolode, "Westfall encyclopedia sum
 -- 4. WorldPOIs pin provider + faction filtering + zoom threshold + tooltips
 local hud = CreateFrame("Frame")
 local focused
-local currentSpan = 20
+local currentSpan = 30
 local viewer = {
     GetSize = function() return 880, 530 end,
     GetViewSpan = function() return currentSpan end,
@@ -219,7 +220,7 @@ assert((counts.cave or 0) >= 10, "Eastern Kingdoms caves missing")
 assert(hasDeadminesPin, "Deadmines dungeon pin missing")
 assert(not hasHordeFlight, "Alliance filter should hide Horde-only flights by default")
 
--- Caves should be hidden at span=20 (CAVE_SPAN=14) and visible at span=10
+-- Caves should be hidden at span=30 (CAVE_SPAN=24) and visible at span=16
 local function countVisibleKind(kind)
     local n = 0
     for _, frame in ipairs(layer.frames) do
@@ -230,7 +231,7 @@ local function countVisibleKind(kind)
     return n
 end
 assert(countVisibleKind("cave") == 0, "caves must stay hidden at wide continent zoom")
-currentSpan = 10
+currentSpan = 16
 layer:Draw()
 assert(countVisibleKind("cave") > 0, "caves should appear when zoomed in")
 

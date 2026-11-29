@@ -50,8 +50,11 @@ local function keepCandidate(scene, limit, score, id, bytes, offset, x, y, heigh
     candidates[index] = candidate
 end
 
-local function scanPlacements(scene, camera, left, top, right, bottom, tiles, limit, project)
-    local drawProps = camera.span <= PROP_SPAN
+local function scanPlacements(scene, camera, left, top, right, bottom, tiles, limit, project, highDetail)
+    local propSpan = highDetail and 5.5 or PROP_SPAN
+    local drawProps = camera.span <= propSpan
+    local minBuildingRadius = highDetail and 4 or 6
+    local minPropRadius = highDetail and 6 or 9
     local overhang = min(3, 1 + floor((ns.objectMaxRadius or 0) / TILE_YARDS))
     local size = camera.scale / TILE_YARDS
     local relevanceLimit = min(camera.halfWidth, camera.halfHeight) * 0.24
@@ -74,7 +77,7 @@ local function scanPlacements(scene, camera, left, top, right, bottom, tiles, li
                         local scaleLow, scaleHigh = byte(bytes, offset + 16, offset + 17)
                         local scale = (scaleLow + 256 * scaleHigh) / 1024
                         local radius = model.radius * scale * size
-                        if radius >= (isBuilding and 6 or 9) then
+                        if radius >= (isBuilding and minBuildingRadius or minPropRadius) then
                             local xLow, xHigh, yLow, yHigh, heightLow, heightHigh =
                                 byte(bytes, offset + 4, offset + 9)
                             local x = column + (xLow + 256 * xHigh) / (32 * TILE_YARDS)
@@ -98,14 +101,18 @@ local function scanPlacements(scene, camera, left, top, right, bottom, tiles, li
     end
 end
 
-local function planNearModels(candidates, camera, budget)
+local function planNearModels(candidates, camera, budget, highDetail)
     local models = ns.objectModels
     local pixelScale = camera.scale / TILE_YARDS
+    local wmoMin = highDetail and 34 or 48
+    local propMin = highDetail and 22 or 32
+    local maxNear = highDetail and 10 or MAX_NEAR_OBJECTS
+    local reserveShare = highDetail and 0.55 or 0.4
     local hasUpgrade
     for _, candidate in ipairs(candidates) do
         local base = models[candidate.id]
         local near = models[candidate.id + NEAR_MODEL_OFFSET]
-        local minimumRadius = base.kind == "wmo" and 48 or 32
+        local minimumRadius = base.kind == "wmo" and wmoMin or propMin
         if near and near.faceCount and base.faceCount and near.kind == base.kind
             and near.faceCount > base.faceCount
             and base.radius * candidate.scale * pixelScale >= minimumRadius then
@@ -127,20 +134,20 @@ local function planNearModels(candidates, camera, budget)
         available = available - faces
         if available <= 0 then return end
     end
-    available = min(available, floor(budget * 0.4))
+    available = min(available, floor(budget * reserveShare))
     local upgrades = 0
     for _, candidate in ipairs(candidates) do
         local base = models[candidate.id]
         local nearID = candidate.id + NEAR_MODEL_OFFSET
         local near = models[nearID]
-        local minimumRadius = base.kind == "wmo" and 48 or 32
+        local minimumRadius = base.kind == "wmo" and wmoMin or propMin
         if near and near.faceCount and base.faceCount and near.kind == base.kind
             and base.radius * candidate.scale * pixelScale >= minimumRadius then
             local extra = near.faceCount - base.faceCount
             if extra > 0 and extra <= available then
                 candidate.nearID, candidate.nearFaces = nearID, near.faceCount
                 upgrades, available = upgrades + 1, available - extra
-                if upgrades >= MAX_NEAR_OBJECTS or available == 0 then return end
+                if upgrades >= maxNear or available == 0 then return end
             end
         end
     end
@@ -237,18 +244,21 @@ local function placeModel(points, candidate, model, camera, project, putFace, re
     return count
 end
 
-function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dragging, budget, project, putFace, putFootprint)
+function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dragging, budget, project, putFace, putFootprint, highDetail)
     local tiles = regionKey and ns.objectTiles and ns.objectTiles[regionKey]
-    if not tiles or not ns.objectModels or not ns.GetObjectModel or camera.span > MAX_SCENERY_SPAN
+    local maxScenerySpan = highDetail and 18 or MAX_SCENERY_SPAN
+    if not tiles or not ns.objectModels or not ns.GetObjectModel or camera.span > maxScenerySpan
         or left >= right or top >= bottom or budget < 1 then
         return 0
     end
     for index = #scene.candidates, 1, -1 do
         scene.candidates[index] = nil
     end
-    scanPlacements(scene, camera, left, top, right, bottom, tiles, dragging and 24 or 44, project)
-    if not dragging and camera.span <= NEAR_MODEL_SPAN then
-        planNearModels(scene.candidates, camera, budget)
+    local candidateLimit = dragging and (highDetail and 36 or 24) or (highDetail and 76 or 44)
+    scanPlacements(scene, camera, left, top, right, bottom, tiles, candidateLimit, project, highDetail)
+    local nearSpan = highDetail and 3.5 or NEAR_MODEL_SPAN
+    if not dragging and camera.span <= nearSpan then
+        planNearModels(scene.candidates, camera, budget, highDetail)
     end
     local count = 0
     for _, candidate in ipairs(scene.candidates) do

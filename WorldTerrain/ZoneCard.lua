@@ -33,7 +33,8 @@ local text = spanish and {
     more = "+%d more",
 }
 
-local MAX_DUNGEON_ROWS = 4
+local MAX_DUNGEON_ROWS = 5
+local MEDIA_PATH = "Interface\\AddOns\\WorldTerrain\\Media\\"
 
 local function isCollapsed()
     return type(WorldTerrainSettings) == "table" and WorldTerrainSettings.zoneCardCollapsed == true
@@ -76,7 +77,7 @@ function addon.CreateZoneCard(parent, viewer)
     end
 
     local card = CreateFrame("Frame", "WorldTerrainZoneCard", parent)
-    card:SetSize(256, 44)
+    card:SetSize(272, 44)
     card:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 10, 10)
     if card.SetFrameLevel and parent.GetFrameLevel then
         card:SetFrameLevel(parent:GetFrameLevel() + 12)
@@ -86,14 +87,18 @@ function addon.CreateZoneCard(parent, viewer)
 
     local bg = card:CreateTexture(nil, "BACKGROUND")
     bg:SetAllPoints()
-    bg:SetColorTexture(0.075, 0.062, 0.048, 0.90)
-    addBorder(card, 0.68, 0.54, 0.30, 0.85)
+    if bg:SetTexture(MEDIA_PATH .. "panel_parchment.tga") == false then
+        bg:SetColorTexture(0.075, 0.062, 0.048, 0.90)
+    else
+        bg:SetVertexColor(0.92, 0.88, 0.80, 0.94)
+    end
+    addBorder(card, 0.72, 0.56, 0.30, 0.90)
 
     local headerBg = card:CreateTexture(nil, "ARTWORK")
     headerBg:SetPoint("TOPLEFT", 1, -1)
     headerBg:SetPoint("TOPRIGHT", -1, -1)
     headerBg:SetHeight(40)
-    headerBg:SetColorTexture(0.115, 0.090, 0.062, 0.92)
+    headerBg:SetColorTexture(0.115, 0.090, 0.062, 0.78)
 
     local factionDot = card:CreateTexture(nil, "OVERLAY")
     factionDot:SetSize(8, 8)
@@ -289,11 +294,11 @@ function addon.CreateZoneCard(parent, viewer)
             travelHeader:Show()
             y = y + 14
             local shown = {}
-            for i = 1, math.min(#travelItems, 3) do
+            for i = 1, math.min(#travelItems, 5) do
                 shown[i] = "• " .. travelItems[i]
             end
-            if #travelItems > 3 then
-                shown[#shown + 1] = text.more:format(#travelItems - 3)
+            if #travelItems > 5 then
+                shown[#shown + 1] = text.more:format(#travelItems - 5)
             end
             travelBody:ClearAllPoints()
             travelBody:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -y)
@@ -315,12 +320,12 @@ function addon.CreateZoneCard(parent, viewer)
             caveHeader:Show()
             y = y + 14
             local names = {}
-            for i = 1, math.min(#caves, 3) do
+            for i = 1, math.min(#caves, 5) do
                 names[i] = caves[i].name
             end
             local caveLine = table.concat(names, " · ")
-            if #caves > 3 then
-                caveLine = caveLine .. " " .. text.more:format(#caves - 3)
+            if #caves > 5 then
+                caveLine = caveLine .. " " .. text.more:format(#caves - 5)
             end
             caveBody:ClearAllPoints()
             caveBody:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -y)

@@ -3,11 +3,11 @@ local _, addon = ...
 local SPAN_YARDS = 64 * 1600 / 3
 local ORIGIN_YARDS = SPAN_YARDS / 2
 local MEDIA_PATH = "Interface\\AddOns\\WorldTerrain\\Media\\"
-local FLIGHT_SPAN = 42
-local TRANSPORT_SPAN = 48
-local CAVE_SPAN = 14
-local ROUTE_SPAN = 44
-local MAX_ROUTE_LINES = 180
+local FLIGHT_SPAN = 56
+local TRANSPORT_SPAN = 60
+local CAVE_SPAN = 24
+local ROUTE_SPAN = 56
+local MAX_ROUTE_LINES = 260
 
 local locale = GetLocale and GetLocale() or "enUS"
 local spanish = locale == "esES" or locale == "esMX"

@@ -57,7 +57,7 @@ local function project(view, x, y, height)
     return view.halfWidth + (x - 120 / (1600 / 3)) * view.scale,
         view.halfHeight - (y - 120 / (1600 / 3)) * view.scale + height, -y
 end
-local function draw(count, span, dragging, budget)
+local function draw(count, span, dragging, budget, highDetail)
     reads = {}
     ns.objectTiles.Fixture[0] = table.concat(township, "", 1, count)
     camera.span = span
@@ -66,7 +66,7 @@ local function draw(count, span, dragging, budget)
         function(total, _, _, _, _, key)
             drawn[key] = (drawn[key] or 0) + 1
             return total + 1
-        end)
+        end, nil, highDetail)
     assert(returned <= budget)
     return drawn, returned
 end
@@ -86,6 +86,17 @@ drawn, total = draw(6, 0.5, false, 12)
 assert(total == 12 and drawn[1] == 2 and drawn[6] == 2 and not reads[offset + 1])
 drawn, total = draw(6, 0.5, false, 11)
 assert(total == 10 and drawn[1] == 2 and drawn[5] == 2 and not reads[offset + 1])
+
+-- High-detail mode upgrades more nearby buildings and keeps scenery visible farther out
+drawn, total = draw(6, 0.5, false, 40, true)
+assert(total == 18, "high-detail upgrades all six nearby buildings (up to 10)")
+for id = 1, 6 do assert(drawn[offset + id] == 3 and not drawn[id]) end
+drawn, total = draw(6, 3.0, false, 40, true)
+assert(total == 18, "high-detail retains near LOD out to span 3.5")
+drawn, total = draw(6, 15.0, false, 40, false)
+assert(total == 0, "baseline hides scenery beyond span 12")
+drawn, total = draw(6, 15.0, false, 40, true)
+assert(total == 12, "high-detail keeps buildings visible out to span 18")
 
 fixture(offset + 1, 10)
 drawn, total = draw(1, 0.5, false, 12)

@@ -11,19 +11,30 @@ local MAX_PITCH = math.pi / 2
 local MAX_FACES = 2 * WORLD_TILES * WORLD_TILES
 local DETAIL_TARGET = 3000
 local DRAG_TARGET = 1152
+local HIGH_DETAIL_TARGET = 4400
+local HIGH_DRAG_TARGET = 1600
 local MAX_SCENERY_FACES = 2400
 local DRAG_SCENERY_FACES = 1850
+local HIGH_SCENERY_FACES = 4000
+local HIGH_DRAG_SCENERY_FACES = 2400
 local MAX_GROUND_OVERLAYS = 1000
+local HIGH_GROUND_OVERLAYS = 1600
 local FOOTPRINT_PADDING = 0.015
 local FOOTPRINT_FEATHER = 0.036
 local FOOTPRINT_RADIUS = FOOTPRINT_PADDING + FOOTPRINT_FEATHER
 local GROUND_START_PIXELS_PER_YARD = 0.55
 local GROUND_FULL_PIXELS_PER_YARD = 1.12
+local HIGH_GROUND_START_PIXELS_PER_YARD = 0.38
 local MAX_DETAIL_OVERLAYS = 2600
 local DRAG_DETAIL_OVERLAYS = 760
+local HIGH_DETAIL_OVERLAYS = 3600
+local HIGH_DRAG_DETAIL_OVERLAYS = 1100
 local DETAIL_START_PIXELS_PER_YARD = 1.45
 local DETAIL_FULL_PIXELS_PER_YARD = 4.55
 local DETAIL_MAX_OPACITY = 0.65
+local HIGH_DETAIL_START_PIXELS_PER_YARD = 0.90
+local HIGH_DETAIL_FULL_PIXELS_PER_YARD = 3.20
+local HIGH_DETAIL_MAX_OPACITY = 0.78
 local DETAIL_TEXTURE_PATH = "Interface\\AddOns\\WorldTerrain\\Materials\\"
 local SCENERY_TEXTURE_PATH = "Interface\\AddOns\\WorldTerrain\\SceneryMaterials\\"
 local MEDIA_PATH = "Interface\\AddOns\\WorldTerrain\\Media\\"
@@ -722,10 +733,12 @@ local function detailOpacity(state)
     if not ns.SampleTerrainDetail then
         return 0
     end
+    local startScale = state.highDetail and HIGH_DETAIL_START_PIXELS_PER_YARD or DETAIL_START_PIXELS_PER_YARD
+    local fullScale = state.highDetail and HIGH_DETAIL_FULL_PIXELS_PER_YARD or DETAIL_FULL_PIXELS_PER_YARD
+    local maxOpacity = state.highDetail and HIGH_DETAIL_MAX_OPACITY or DETAIL_MAX_OPACITY
     local scale = state.camera.scale / TILE_YARDS
-    local fade = clamp((scale - DETAIL_START_PIXELS_PER_YARD)
-        / (DETAIL_FULL_PIXELS_PER_YARD - DETAIL_START_PIXELS_PER_YARD), 0, 1)
-    return DETAIL_MAX_OPACITY * fade * fade * (3 - 2 * fade)
+    local fade = clamp((scale - startScale) / (fullScale - startScale), 0, 1)
+    return maxOpacity * fade * fade * (3 - 2 * fade)
 end
 
 local function validLayer(fileID, repeats)
@@ -821,9 +834,12 @@ end
 
 local function updateMesh(state)
     local camera, terrain, faces = state.camera, state.terrain, state.faces
-    local target = state.drag and DRAG_TARGET or DETAIL_TARGET
+    local high = state.highDetail == true
+    local target = state.drag and (high and HIGH_DRAG_TARGET or DRAG_TARGET)
+        or (high and HIGH_DETAIL_TARGET or DETAIL_TARGET)
     local opacity = detailOpacity(state)
-    local detailCapacity = state.drag and DRAG_DETAIL_OVERLAYS or MAX_DETAIL_OVERLAYS
+    local detailCapacity = state.drag and (high and HIGH_DRAG_DETAIL_OVERLAYS or DRAG_DETAIL_OVERLAYS)
+        or (high and HIGH_DETAIL_OVERLAYS or MAX_DETAIL_OVERLAYS)
     if opacity >= 0.025 then
         target = min(target, floor(detailCapacity * 0.8))
     end
@@ -861,8 +877,9 @@ local function updateMesh(state)
         state.terrainFaceCount = count
         local putFootprint
         state.hasGroundFootprint = false
-        local detailScale = clamp((camera.scale / TILE_YARDS - GROUND_START_PIXELS_PER_YARD)
-            / (GROUND_FULL_PIXELS_PER_YARD - GROUND_START_PIXELS_PER_YARD), 0, 1)
+        local groundStart = high and HIGH_GROUND_START_PIXELS_PER_YARD or GROUND_START_PIXELS_PER_YARD
+        local detailScale = clamp((camera.scale / TILE_YARDS - groundStart)
+            / (GROUND_FULL_PIXELS_PER_YARD - groundStart), 0, 1)
         if terrain.hasCleanGround and detailScale > 0 then
             state.groundStrength = detailScale * detailScale * (3 - 2 * detailScale)
             for _, bin in pairs(state.groundFootprints) do
@@ -870,14 +887,17 @@ local function updateMesh(state)
             end
             putFootprint = state.putFootprint
         end
-        local sceneBudget = min(MAX_FACES - count, state.drag and DRAG_SCENERY_FACES or MAX_SCENERY_FACES)
+        local sceneCap = state.drag and (high and HIGH_DRAG_SCENERY_FACES or DRAG_SCENERY_FACES)
+            or (high and HIGH_SCENERY_FACES or MAX_SCENERY_FACES)
+        local sceneBudget = min(MAX_FACES - count, sceneCap)
         scenery = ns.AppendScenery(state.scenery, state.regionKey, camera,
             state.visibleLeft, state.visibleTop, state.visibleRight, state.visibleBottom,
-            state.drag ~= nil, sceneBudget, project, state.putObjectFace, putFootprint)
+            state.drag ~= nil, sceneBudget, project, state.putObjectFace, putFootprint, high)
         count = count + scenery
         if state.hasGroundFootprint then
             local reservedDetail = opacity >= 0.025 and min(detailCapacity, terrainCount) or 0
-            local capacity = max(0, min(MAX_GROUND_OVERLAYS, MAX_FACES - count - reservedDetail))
+            local groundCap = high and HIGH_GROUND_OVERLAYS or MAX_GROUND_OVERLAYS
+            local capacity = max(0, min(groundCap, MAX_FACES - count - reservedDetail))
             count = replaceStampedGround(state, terrainCount, count, capacity)
         end
     end
@@ -1052,17 +1072,28 @@ local function applyFaceMaterial(state, index, texture, face)
             material.bu, material.bv = face.bu, face.bv
             material.cu, material.cv = face.cu, face.cv
         end
-        local shade = 0.78 + 0.22 * clamp(face.light, 0, 1)
+        local shade
+        if state.highDetail then
+            if state.viewMode == "2d" then
+                shade = 0.84 + 0.16 * clamp(face.light, 0, 1)
+            else
+                local normLight = clamp((face.light + 0.25) / 1.25, 0, 1)
+                shade = 0.66 + 0.34 * normLight
+            end
+        else
+            shade = 0.78 + 0.22 * clamp(face.light, 0, 1)
+        end
         if face.reliefLeft then
-            local strength = state.reliefStrength
-            reliefLeft = shade + (face.reliefLeft - shade) * strength
-            reliefRight = shade + (face.reliefRight - shade) * strength
+            local strength = state.highDetail and min(1, state.reliefStrength * 1.18) or state.reliefStrength
+            reliefLeft = clamp(shade + (face.reliefLeft - shade) * strength, 0, 1)
+            reliefRight = clamp(shade + (face.reliefRight - shade) * strength, 0, 1)
             shade = (2 * reliefLeft + reliefRight) / 3
         end
         red, green, blue = shade, shade, shade
     elseif face.modelColor then
         local color = face.modelColor
-        local shade = (0.64 + 0.36 * clamp(face.light, 0, 1)) / 255
+        local shade = (state.highDetail and (0.58 + 0.42 * clamp(face.light, 0, 1))
+            or (0.64 + 0.36 * clamp(face.light, 0, 1))) / 255
         red, green, blue = floor(color / 65536) * shade,
             (floor(color / 256) % 256) * shade, (color % 256) * shade
     else
@@ -1492,6 +1523,7 @@ function ns.CreateViewer(parent)
         dirty = true,
         terrainCache = {},
         objectsEnabled = true,
+        highDetail = false,
         scenery = { candidates = {}, candidatePool = {}, points = {} },
         groundFootprints = {},
         groundWeights = {},
@@ -1635,6 +1667,18 @@ function ns.CreateViewer(parent)
             state.objectsEnabled = enabled
             state.dirty = true
         end
+    end
+
+    function frame:SetHighDetail(enabled)
+        enabled = enabled == true
+        if state.highDetail ~= enabled then
+            state.highDetail = enabled
+            state.dirty = true
+        end
+    end
+
+    function frame:IsHighDetail()
+        return state.highDetail == true
     end
 
     function frame:ProjectMapPoint(x, y, skipOcclusion, heightAboveGround)

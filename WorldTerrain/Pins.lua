@@ -5,8 +5,8 @@ local revision = 0
 local REFRESH_INTERVAL = 0.18
 local CONTEXT_RECHECK_SECONDS = 2
 local MAX_DATA_PINS = 3600
-local MAX_VISIBLE_PINS = 62
-local NPC_SPAN = 8
+local MAX_VISIBLE_PINS = 110
+local NPC_SPAN = 10
 local NPC_INSPECT_SPAN = 0.12 -- 64 yards across
 local QUEST_FOCUS_SPAN = 0.48 -- 256 yards across
 local MEDIA_PATH = "Interface\\AddOns\\WorldTerrain\\Media\\"
@@ -430,7 +430,7 @@ end
 
 local function makePinFrame(layer, parent)
     local frame = CreateFrame("Button", nil, parent)
-    frame:SetSize(20, 20)
+    frame:SetSize(22, 22)
     frame:RegisterForClicks("LeftButtonUp")
     frame:SetMouseMotionEnabled(true)
     frame:SetMouseClickEnabled(false)
@@ -609,7 +609,7 @@ local function pinLayout(layer)
     local checked = 0
     for _, candidate in ipairs(candidates) do
         checked = checked + 1
-        if checked > 260 or #placed >= MAX_VISIBLE_PINS then
+        if checked > 420 or #placed >= MAX_VISIBLE_PINS then
             break
         end
         if layer.viewer:ProjectMapPoint(candidate.pin.x, candidate.pin.y) then

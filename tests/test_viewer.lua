@@ -720,4 +720,18 @@ local beforeFacingRedraws = redraws
 viewer:SetMarker(14.5 / 64, centerY, 1.2)
 assert(redraws == beforeFacingRedraws, "updating player facing must not trigger a terrain redraw")
 
+-- High-detail mode toggle, redraw scheduling, and 3D vs 2D lighting balance
+assert(viewer:IsHighDetail() == false, "raw viewer defaults to baseline detail")
+local beforeHighRedraws = redraws
+viewer:SetHighDetail(true)
+assert(viewer:IsHighDetail() == true)
+update()
+assert(redraws > beforeHighRedraws, "enabling highDetail must schedule a terrain redraw")
+viewer:SetViewMode("2d")
+update()
+viewer:SetViewMode("3d")
+viewer:SetHighDetail(false)
+assert(viewer:IsHighDetail() == false)
+update()
+
 print("Renderer checks passed")

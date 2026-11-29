@@ -44,6 +44,7 @@ local text = spanish and {
         labels = "Nombres al acercar",
         zoneCard = "Tarjeta de zona",
         allFactions = "Mostrar ambas facciones",
+        highDetail = "Detalle alto (terreno y casas)",
     },
     pinKinds = {
         quest = "Misión activa",
@@ -115,6 +116,7 @@ local text = spanish and {
         labels = "Names when zoomed in",
         zoneCard = "Zone Info Card",
         allFactions = "Show All Factions",
+        highDetail = "High detail (terrain & houses)",
     },
     pinKinds = {
         quest = "Active quest",
@@ -502,10 +504,22 @@ local function makeZoomButton(name, parent, zoomIn, tooltip)
     return button
 end
 
+local PANEL_PARCHMENT = "Interface\\AddOns\\WorldTerrain\\Media\\panel_parchment.tga"
+
 local function background(frame, r, g, b)
     local fill = frame:CreateTexture(nil, "BACKGROUND")
     fill:SetAllPoints()
     fill:SetColorTexture(r, g, b, 1)
+end
+
+local function parchmentBackground(frame, r, g, b)
+    local fill = frame:CreateTexture(nil, "BACKGROUND")
+    fill:SetAllPoints()
+    if fill:SetTexture(PANEL_PARCHMENT) == false then
+        fill:SetColorTexture(r, g, b, 1)
+    else
+        fill:SetVertexColor(0.86, 0.80, 0.70, 0.96)
+    end
 end
 
 local function navigationTrim(frame, onTop)
@@ -523,6 +537,10 @@ end
 
 local function objectsEnabled()
     return type(WorldTerrainSettings) ~= "table" or WorldTerrainSettings.objects ~= false
+end
+
+local function highDetailEnabled()
+    return type(WorldTerrainSettings) ~= "table" or WorldTerrainSettings.highDetail ~= false
 end
 
 local function savedViewMode()
@@ -664,7 +682,7 @@ local function attachZoneLabels(viewer, getActiveRegion, hasPinInRect)
             return left.score == right.score and left.name < right.name or left.score < right.score
         end)
         local placed = {}
-        local limit = LABEL_LIMIT + 3
+        local limit = 24
         for _, candidate in ipairs(candidates) do
             local label = getLabel(#placed + 1)
             local name, x, y = candidate.name, candidate.x, candidate.y
@@ -822,7 +840,7 @@ local function installOnMap(map, buttonAnchor, canvas)
     toolbar:SetPoint("TOPLEFT")
     toolbar:SetPoint("TOPRIGHT")
     toolbar:SetHeight(37)
-    background(toolbar, 0.092, 0.070, 0.048)
+    parchmentBackground(toolbar, 0.092, 0.070, 0.048)
     navigationTrim(toolbar, false)
 
     local selector = makeButton("WorldTerrainRegion", toolbar, text.region, 152, text.region)
@@ -932,7 +950,7 @@ local function installOnMap(map, buttonAnchor, canvas)
     footer:SetPoint("BOTTOMLEFT")
     footer:SetPoint("BOTTOMRIGHT")
     footer:SetHeight(28)
-    background(footer, 0.092, 0.070, 0.048)
+    parchmentBackground(footer, 0.092, 0.070, 0.048)
     navigationTrim(footer, true)
     coordsText = footer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     coordsText:SetPoint("BOTTOMLEFT", footer, "BOTTOMLEFT", 10, 6)
@@ -997,6 +1015,13 @@ local function installOnMap(map, buttonAnchor, canvas)
         applyViewMode("3d", true)
     end)
     applyViewMode(savedViewMode(), false)
+
+    local function updateHighDetail()
+        if viewer.SetHighDetail then
+            viewer:SetHighDetail(highDetailEnabled())
+        end
+    end
+    updateHighDetail()
 
     local function updateObjects()
         if viewer.SetObjectsEnabled then
@@ -1063,6 +1088,13 @@ local function installOnMap(map, buttonAnchor, canvas)
                 viewer:OnViewChanged()
             end
         end
+        local function toggleHighDetail()
+            if type(WorldTerrainSettings) ~= "table" then
+                WorldTerrainSettings = {}
+            end
+            WorldTerrainSettings.highDetail = not highDetailEnabled()
+            updateHighDetail()
+        end
         local function toggleWithRedraw(key)
             addon.TogglePinLayer(key)
             if key == "zoneCard" and zoneCard and not addon.IsPinLayerEnabled("zoneCard") then
@@ -1091,6 +1123,9 @@ local function installOnMap(map, buttonAnchor, canvas)
                 end
                 if menu.CreateDivider then menu:CreateDivider() end
                 if menu.CreateTitle then menu:CreateTitle(text.layerSections.map) end
+                if viewer.SetHighDetail then
+                    menu:CreateCheckbox(text.filters.highDetail, highDetailEnabled, toggleHighDetail)
+                end
                 for _, key in ipairs({ "zoneLevels", "labels", "zoneCard" }) do
                     if key ~= "zoneCard" or zoneCard then
                         menu:CreateCheckbox(text.filters[key], addon.IsPinLayerEnabled, toggleWithRedraw, key)
@@ -1292,6 +1327,7 @@ local function installOnMap(map, buttonAnchor, canvas)
             show2D(true)
         else
             applyViewMode(savedViewMode(), false)
+            updateHighDetail()
             updateObjects()
             openSelectedMap(map:GetMapID(), true)
             overlay:Show()

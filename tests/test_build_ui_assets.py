@@ -30,7 +30,10 @@ class UIAssetsTests(unittest.TestCase):
                 self.assertEqual(img.size, (width, height))
                 alpha = img.getchannel("A")
                 lo, hi = alpha.getextrema()
-                self.assertEqual(lo, 0, f"{path.name} should have transparent corners")
+                if path.name == "panel_parchment.tga":
+                    self.assertGreaterEqual(lo, 200, f"{path.name} should be a full-bleed panel texture")
+                else:
+                    self.assertEqual(lo, 0, f"{path.name} should have transparent corners")
                 self.assertGreater(hi, 200, f"{path.name} should have opaque artwork")
 
     def test_generation_is_deterministic_and_matches_checked_in_media(self):
