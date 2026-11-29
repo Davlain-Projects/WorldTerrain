@@ -3,6 +3,7 @@ local _, addon = ...
 local providers, providerOrder = {}, {}
 local revision = 0
 local REFRESH_INTERVAL = 0.18
+local CONTEXT_RECHECK_SECONDS = 2
 local MAX_DATA_PINS = 3600
 local MAX_VISIBLE_PINS = 62
 local NPC_SPAN = 8
@@ -85,6 +86,17 @@ end
 local function makeContext(layer)
     local region, viewer = layer.region, layer.viewer
     local left, top, right, bottom = viewer:GetVisibleTerrainBounds()
+    local span = viewer:GetViewSpan()
+    local current = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+    local playerMapID = number(current) and current or nil
+    local old = layer.lastView
+    if layer.contextKey and layer.revision == revision and layer.contextAge < CONTEXT_RECHECK_SECONDS
+        and old and old.left == left and old.top == top and old.right == right and old.bottom == bottom
+        and old.span == span and old.playerMapID == playerMapID then
+        return
+    end
+    layer.lastView = { left = left, top = top, right = right, bottom = bottom, span = span, playerMapID = playerMapID }
+    layer.contextAge = 0
     local bounds
     if left then
         bounds = { left = left, top = top, right = right, bottom = bottom }
@@ -118,16 +130,8 @@ local function makeContext(layer)
         end
     end
 
-    local playerMapID
-    if C_Map and C_Map.GetBestMapForUnit then
-        local current = C_Map.GetBestMapForUnit("player")
-        if number(current) then
-            playerMapID = current
-            local x = layer.toGrid(region, current, 0.5, 0.5)
-            if x then
-                addMapID(zoneMapIDs, seen, current)
-            end
-        end
+    if playerMapID and layer.toGrid(region, playerMapID, 0.5, 0.5) then
+        addMapID(zoneMapIDs, seen, playerMapID)
     end
 
     for _, zoneMapID in ipairs(ids) do
@@ -154,7 +158,7 @@ local function makeContext(layer)
         continentID = region.continentID,
         zoneMapIDs = zoneMapIDs,
         playerMapID = playerMapID,
-        span = viewer:GetViewSpan(),
+        span = span,
         mapVisible = true,
         gridBounds = bounds,
         centerX = left and (left + right) / 2,
@@ -694,6 +698,7 @@ function addon.CreatePinLayer(viewer, toGrid, text)
     end
 
     function layer:Update(elapsed)
+        self.contextAge = (self.contextAge or 0) + elapsed
         self.elapsed = self.elapsed + elapsed
         if self.elapsed < REFRESH_INTERVAL or not self.region
             or (InCombatLockdown and InCombatLockdown()) then
@@ -701,6 +706,7 @@ function addon.CreatePinLayer(viewer, toGrid, text)
         end
         self.elapsed = 0
         local context = makeContext(self)
+        if not context then return end
         local key = contextKey(context)
         if self.contextKey ~= key or self.revision ~= revision then
             self.contextKey, self.revision = key, revision

@@ -23,11 +23,6 @@ local function uint16(bytes, offset)
     return low + 256 * high
 end
 
-local function uint32(bytes, offset)
-    local a, b, c, d = byte(bytes, offset, offset + 3)
-    return a + 256 * (b + 256 * (c + 256 * d))
-end
-
 local function keepCandidate(scene, limit, score, id, bytes, offset, x, y, height, scale)
     local candidates = scene.candidates
     local index = #candidates + 1
@@ -68,19 +63,23 @@ local function scanPlacements(scene, camera, left, top, right, bottom, tiles, li
                 local drawTileProps = drawProps and row >= top - 1 and row <= bottom
                     and column >= left - 1 and column <= right
                 for offset = 1, #bytes - RECORD_SIZE + 1, RECORD_SIZE do
-                    local id = uint32(bytes, offset)
+                    local id0, id1, id2, id3 = byte(bytes, offset, offset + 3)
+                    local id = id0 + 256 * (id1 + 256 * (id2 + 256 * id3))
                     local model = models[id]
                     local isBuilding = model and model.kind == "wmo"
                     if model and not isBuilding and not drawTileProps and ns.objectBuildingsFirst then
                         break
                     end
                     if model and (isBuilding or drawTileProps) then
-                        local scale = uint16(bytes, offset + 16) / 1024
+                        local scaleLow, scaleHigh = byte(bytes, offset + 16, offset + 17)
+                        local scale = (scaleLow + 256 * scaleHigh) / 1024
                         local radius = model.radius * scale * size
                         if radius >= (isBuilding and 6 or 9) then
-                            local x = column + uint16(bytes, offset + 4) / (32 * TILE_YARDS)
-                            local y = row + uint16(bytes, offset + 6) / (32 * TILE_YARDS)
-                            local height = signed16(uint16(bytes, offset + 8)) / 8
+                            local xLow, xHigh, yLow, yHigh, heightLow, heightHigh =
+                                byte(bytes, offset + 4, offset + 9)
+                            local x = column + (xLow + 256 * xHigh) / (32 * TILE_YARDS)
+                            local y = row + (yLow + 256 * yHigh) / (32 * TILE_YARDS)
+                            local height = signed16(heightLow + 256 * heightHigh) / 8
                             local screenX, screenY = project(camera, x, y, height)
                             local dx, dy = screenX - camera.halfWidth, screenY - camera.halfHeight
                             if abs(dx) <= camera.halfWidth + radius and abs(dy) <= camera.halfHeight + radius then

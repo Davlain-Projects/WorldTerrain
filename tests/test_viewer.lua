@@ -156,9 +156,9 @@ local function update()
     end
 end
 
-local function getFaces()
+local function getFaces(subject)
     local faces = {}
-    for _, child in ipairs(viewer.children) do
+    for _, child in ipairs((subject or viewer).children) do
         for _, texture in ipairs(child.textures) do
             if texture.visible and #texture.vertices == 4 and texture.width == 1 and texture.height == 1 then
                 local vertices = texture.vertices
@@ -267,6 +267,22 @@ end
 assert(viewer:SetTerrain("global"))
 update()
 assert(#getFaces() == 8192, "overview should preserve every tile at world scale")
+
+-- The overview exhausted the finer mesh budget. On a later zoom the cached
+-- coarse step must not suppress detail that fits the new viewport.
+do
+    local warm = ns.CreateViewer(CreateFrame("Frame"))
+    local cold = ns.CreateViewer(CreateFrame("Frame"))
+    assert(warm:SetTerrain("global"))
+    warm.scripts.OnUpdate(warm, 1/20)
+    assert(warm:FocusMapPoint(0.51, 0.49, 2))
+    assert(cold:SetTerrain("global", 0.51, 0.49, 2))
+    warm.scripts.OnUpdate(warm, 1/20)
+    cold.scripts.OnUpdate(cold, 1/20)
+    local a, b = getFaces(warm), getFaces(cold)
+    assert(#a > 0 and #a == #b and table.concat(a, "|") == table.concat(b, "|"),
+        "a previously rejected grid must be re-evaluated at the new camera")
+end
 viewer:Zoom(10000)
 viewer:Rotate(-math.pi / 4, -math.pi)
 update()
@@ -371,6 +387,20 @@ for _, fixture in ipairs({
 end
 house.textureIDs[1] = 56789
 ns.sceneryMaterials = nil
+
+house.blendModes = { "ALPHAKEY" }
+viewer:Rotate(-0.02, 0)
+update()
+local cutouts = 0
+for _, texture in ipairs(terrainTextures()) do
+    if texture.file == 56789 then
+        cutouts = cutouts + 1
+        assert(texture.blendMode == "BLEND" and texture.filter == "TRILINEAR",
+            "cutouts must preserve the rendered map behind transparent texels")
+    end
+end
+assert(cutouts > 0, "cutout material should retain its texture")
+house.blendModes = nil
 
 local placement = ns.objectTiles.scenery[tileKey]
 ns.objectTiles.scenery[tileKey] = placement:sub(1, 12) .. heightBytes(9000) .. placement:sub(15)

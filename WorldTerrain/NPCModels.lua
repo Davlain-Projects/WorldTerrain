@@ -191,22 +191,33 @@ function addon.CreateNPCModelLayer(viewer)
         return ok and accepted ~= false
     end
 
-    local function resolve(slot, now)
-        if slot.status ~= "loading" then
+    local function frameLoadedModel(slot, now)
+        if not active(slot) then
+            release(slot, now)
+            return
+        end
+        -- Dressed appearances can finish loading in stages. The native
+        -- widget can restore its portrait camera on a later model load.
+        -- Force the map camera back onto the same actor even at rest.
+        slot.status = "framing"
+        slot.yaw, slot.pitch, slot.distance = nil, nil, nil
+        if not pcall(setupModel, slot.frame) or not frameNPC(slot, layer.camera, layer.holder) then
+            fail(slot, now)
+        else
+            slot.paused = true
+            slot.status = "ready"
+        end
+    end
+
+    local function resolve(slot, now, nativeLoad)
+        if slot.status ~= "loading" and not (nativeLoad and slot.status == "ready") then
             return
         end
         local fileID = slot.frame:GetModelFileID()
         if finite(fileID) and fileID > 0 then
             -- The request stayed on the same widget until this result arrived.
-            slot.status = "ready"
-            if not active(slot) then
-                release(slot, now)
-            elseif not pcall(setupModel, slot.frame) or not frameNPC(slot, layer.camera, layer.holder) then
-                fail(slot, now)
-            else
-                slot.paused = true
-            end
-        elseif now >= slot.deadline then
+            frameLoadedModel(slot, now)
+        elseif slot.status == "loading" and now >= slot.deadline then
             if not active(slot) then
                 release(slot, now)
             elseif not useVerifiedDisplay(slot, now) then
@@ -256,7 +267,7 @@ function addon.CreateNPCModelLayer(viewer)
         frame:Hide()
         layer.slots[#layer.slots + 1] = slot
         frame:SetScript("OnModelLoaded", function()
-            resolve(slot, GetTime())
+            resolve(slot, GetTime(), true)
             animateVisible()
         end)
         return slot
