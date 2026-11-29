@@ -661,4 +661,63 @@ local _, fractionalY = precisionViewer:ProjectMapPoint(14.75 / 64, centerY)
 local fractionalExpected = 265 + 0.25 * math.cos(math.rad(62)) * expectedScale / (1600 / 3)
 assert(fractionalY and math.abs(fractionalY - fractionalExpected) < 1e-5,
     "fractional heights must stay in the same physical coordinates as map points")
+
+-- 2D / 3D autonomous camera mode, AlignNorth, PickMapPoint, and ProjectWorldPoint
+assert(viewer:SetTerrain("sharedSlope", 15 / 64, centerY, 0.65))
+viewer:Rotate(0.4, -0.25)
+update()
+local yaw3D, pitch3D = viewer:GetCameraOrientation()
+assert(viewer:GetViewMode() == "3d" and math.abs(yaw3D - 0.4) < 1e-5)
+
+local modeNotified
+viewer.OnViewModeChanged = function(_, m) modeNotified = m end
+assert(viewer:SetViewMode("2d") == "2d" and modeNotified == "2d")
+update()
+local yaw2D, pitch2D = viewer:GetCameraOrientation()
+assert(yaw2D == 0 and math.abs(pitch2D - math.pi / 2) < 1e-5, "2D mode must lock top-down north camera")
+
+-- Left-drag in 2D mode must pan instead of orbiting
+local cxBefore, cyBefore = viewer:GetViewCenter()
+mouseX, mouseY, mouseButton = 440, 265, "LeftButton"
+viewer.scripts.OnMouseDown(viewer, "LeftButton")
+mouseX, mouseY = 500, 310
+viewer.scripts.OnUpdate(viewer, 1 / 20)
+mouseButton = nil
+viewer.scripts.OnMouseUp(viewer, "LeftButton")
+update()
+local yawAfter2D, pitchAfter2D = viewer:GetCameraOrientation()
+local cxAfter, cyAfter = viewer:GetViewCenter()
+assert(yawAfter2D == 0 and math.abs(pitchAfter2D - math.pi / 2) < 1e-5, "left-drag in 2D must not rotate camera")
+assert(cxAfter ~= cxBefore or cyAfter ~= cyBefore, "left-drag in 2D must pan the map")
+
+-- Returning to 3D restores the saved tilt/yaw and AlignNorth resets yaw only
+assert(viewer:SetViewMode("3d") == "3d")
+update()
+local restoredYaw, restoredPitch = viewer:GetCameraOrientation()
+assert(math.abs(restoredYaw - 0.4) < 1e-5 and math.abs(restoredPitch - pitch3D) < 1e-5,
+    "switching back to 3D must restore saved orientation")
+viewer:AlignNorth()
+update()
+local northYaw, northPitch = viewer:GetCameraOrientation()
+assert(northYaw == 0 and math.abs(northPitch - pitch3D) < 1e-5, "AlignNorth must zero yaw while keeping pitch")
+
+-- PickMapPoint maps center screen coordinates back to the camera center
+local pickX, pickY = viewer:PickMapPoint(440, 265)
+local curCX, curCY = viewer:GetViewCenter()
+assert(pickX and math.abs(pickX - curCX) < 0.01 and math.abs(pickY - curCY) < 0.01,
+    "PickMapPoint at screen center should match view center")
+
+-- ProjectWorldPoint projects off-terrain water coordinates while ProjectMapPoint rejects them
+assert(viewer:SetTerrain("sharedSlope", 14.1 / 64, centerY, 2))
+update()
+local offX, offY = viewer:ProjectWorldPoint(13.5 / 64, centerY, 0)
+assert(offX and offY, "ProjectWorldPoint should project off-terrain sea points")
+assert(not viewer:ProjectMapPoint(13.5 / 64, centerY, true), "ProjectMapPoint must still require terrain")
+
+-- Updating player facing does not trigger a terrain redraw
+viewer:SetMarker(14.5 / 64, centerY, 0.5)
+local beforeFacingRedraws = redraws
+viewer:SetMarker(14.5 / 64, centerY, 1.2)
+assert(redraws == beforeFacingRedraws, "updating player facing must not trigger a terrain redraw")
+
 print("Renderer checks passed")

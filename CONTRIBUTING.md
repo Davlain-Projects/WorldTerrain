@@ -11,7 +11,7 @@ Use Python 3.13 and Lua 5.1 for the same checks run on GitHub. Place the Lua int
 ```sh
 python -m pip install numpy==2.5.5 Pillow==13.0.0 fast-simplification==0.2.0
 python -m unittest discover -s tests -p 'test_*.py'
-for test in atlas guides npc_models pins questie scene_lod snet viewer; do
+for test in atlas guides npc_models pins questie scene_lod snet viewer zone_data; do
   lua "tests/test_${test}.lua"
 done
 ```

@@ -1,10 +1,10 @@
 ## Interface: 16001
 ## Title: World Terrain
 ## IconTexture: 134269
-## Notes: Explore elevation on the world map in 3D.
-## Notes-esES: Explora el relieve del mapa del mundo en 3D.
-## Notes-esMX: Explora el relieve del mapa del mundo en 3D.
-## Version: 0.5.2
+## Notes: Explore elevation and detailed Azeroth cartography in 2D and 3D.
+## Notes-esES: Explora el relieve y la cartografía detallada de Azeroth en 2D y 3D.
+## Notes-esMX: Explora el relieve y la cartografía detallada de Azeroth en 2D y 3D.
+## Version: 0.6.0
 ## OptionalDeps: Questie, SnetForever, RXPGuides, TomTom
 ## SavedVariables: WorldTerrainSettings, WorldTerrainAtlasObservations
 Data.xml
@@ -17,6 +17,9 @@ Viewer.lua
 NPCProfiles.lua
 NPCModels.lua
 Pins.lua
+ZoneData.lua
+WorldPOIs.lua
+ZoneCard.lua
 Questie.lua
 Guides.lua
 SNet.lua

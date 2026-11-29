@@ -26,6 +26,7 @@ local DETAIL_FULL_PIXELS_PER_YARD = 4.55
 local DETAIL_MAX_OPACITY = 0.65
 local DETAIL_TEXTURE_PATH = "Interface\\AddOns\\WorldTerrain\\Materials\\"
 local SCENERY_TEXTURE_PATH = "Interface\\AddOns\\WorldTerrain\\SceneryMaterials\\"
+local MEDIA_PATH = "Interface\\AddOns\\WorldTerrain\\Media\\"
 local RELIEF_CACHE_SIZE = 24576
 local RELIEF_START_PIXELS_PER_TILE = 64
 local RELIEF_FULL_PIXELS_PER_TILE = 128
@@ -1168,22 +1169,40 @@ local function updateMarker(state)
         marker:Hide()
         return
     end
+    if state.markerArrow and state.markerArrow.SetRotation then
+        local angle = (state.markerFacing or 0) + (camera.yaw or 0)
+        state.markerArrow:SetRotation(angle)
+    end
     marker:SetPoint("CENTER", state.frame, "BOTTOMLEFT", x, y)
     marker:Show()
 end
 
 local function updateCompass(state)
     if not state.terrain then
+        if state.compass then
+            state.compass:Hide()
+        end
         state.north:Hide()
         state.compassDot:Hide()
         return
     end
     local north, camera = state.north, state.camera
-    local x = -camera.sinYaw * 15
-    local y = camera.cosYaw * 15
+    if state.compass then
+        state.compass:Show()
+    end
+    if state.compassNeedle and state.compassNeedle.SetRotation then
+        state.compassNeedle:SetRotation(camera.yaw or 0)
+    end
+    local radius = state.compassHasArt and 16 or 15
+    local x = -camera.sinYaw * radius
+    local y = camera.cosYaw * radius
     north:SetPoint("CENTER", state.hud, "TOPRIGHT", -26 + x, -26 + y)
     north:Show()
-    state.compassDot:Show()
+    if not state.compassHasArt then
+        state.compassDot:Show()
+    else
+        state.compassDot:Hide()
+    end
 end
 
 local function refreshMesh(state)
@@ -1273,7 +1292,7 @@ local function heightUnderCursor(state, x, y, withScenery)
     end
 end
 
-local function projectMapPoint(state, x, y, skipOcclusion, heightAboveGround, scenery)
+local function projectMapPoint(state, x, y, skipOcclusion, heightAboveGround, scenery, allowOffTerrain)
     local camera = state.camera
     if not state.terrain or not camera.scale or not finite(x) or not finite(y) then
         return
@@ -1281,7 +1300,10 @@ local function projectMapPoint(state, x, y, skipOcclusion, heightAboveGround, sc
     x, y = x * WORLD_TILES, y * WORLD_TILES
     local height = getHeightAt(state.terrain, x, y, state.renderStep)
     if not height then
-        return
+        if not allowOffTerrain then
+            return
+        end
+        height = 0
     end
     if finite(heightAboveGround) then
         height = height + heightAboveGround
@@ -1290,13 +1312,34 @@ local function projectMapPoint(state, x, y, skipOcclusion, heightAboveGround, sc
     if screenX < 0 or screenX > camera.halfWidth * 2 or screenY < 0 or screenY > camera.halfHeight * 2 then
         return
     end
-    if skipOcclusion then
+    if skipOcclusion or allowOffTerrain then
         return screenX, screenY
     end
     local visibleHeight = heightUnderCursor(state, screenX, screenY, scenery)
     if visibleHeight and visibleHeight <= height + 1 then
         return screenX, screenY
     end
+end
+
+local function pickMapPoint(state, screenX, screenY)
+    local camera = state.camera
+    if not state.terrain or not camera.scale or not finite(screenX) or not finite(screenY) then
+        return
+    end
+    if screenX < 0 or screenX > camera.halfWidth * 2 or screenY < 0 or screenY > camera.halfHeight * 2 then
+        return
+    end
+    local height = heightUnderCursor(state, screenX, screenY, false)
+    local tileX, tileY = unproject(camera, screenX, screenY, height or camera.height or 0)
+    if not finite(tileX) or not finite(tileY) then
+        return
+    end
+    local gridX, gridY = tileX / WORLD_TILES, tileY / WORLD_TILES
+    if gridX < 0 or gridX > 1 or gridY < 0 or gridY > 1 then
+        return
+    end
+    local ground = height or getHeightAt(state.terrain, tileX, tileY, state.renderStep)
+    return gridX, gridY, ground
 end
 
 local function clampCenter(camera, terrain)
@@ -1347,7 +1390,7 @@ local function trackDrag(state)
     if dx == 0 and dy == 0 then
         return
     end
-    if state.drag == "LeftButton" then
+    if state.drag == "LeftButton" and state.viewMode ~= "2d" then
         frame:Rotate(-dx * 0.008, dy * 0.007)
     elseif camera.scale then
         local right = dx / camera.scale
@@ -1372,23 +1415,62 @@ function ns.CreateViewer(parent)
     local hud = CreateFrame("Frame", nil, frame)
     hud:SetAllPoints()
     hud:SetFrameLevel(frame:GetFrameLevel() + MAX_FACES / FACES_PER_FRAME + 1)
+
+    local compass = CreateFrame("Button", "WorldTerrainCompass", hud)
+    compass:SetSize(44, 44)
+    compass:SetPoint("CENTER", hud, "TOPRIGHT", -26, -26)
+    if compass.RegisterForClicks then
+        compass:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    end
+    local compassRing = compass:CreateTexture(nil, "ARTWORK")
+    compassRing:SetAllPoints()
+    local compassHasArt = compassRing:SetTexture(MEDIA_PATH .. "compass_ring.tga") ~= false
+    local compassNeedle = compass:CreateTexture(nil, "OVERLAY")
+    compassNeedle:SetSize(38, 38)
+    compassNeedle:SetPoint("CENTER")
+    if compassHasArt then
+        compassHasArt = compassNeedle:SetTexture(MEDIA_PATH .. "compass_needle.tga") ~= false
+    end
+    if not compassHasArt then
+        compassRing:Hide()
+        compassNeedle:Hide()
+    end
+
     local north = hud:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     north:SetText("N")
-    north:SetTextColor(0.93, 0.86, 0.60)
+    north:SetTextColor(0.96, 0.88, 0.62)
     local compassDot = createDiamond(hud, "ARTWORK", 7, 0.73, 0.66, 0.48)
     compassDot:SetPoint("CENTER", hud, "TOPRIGHT", -26, -26)
+    if compassHasArt then
+        compassDot:Hide()
+    end
+
     local marker = CreateFrame("Frame", nil, hud)
-    marker:SetSize(16, 16)
-    createDiamond(marker, "ARTWORK", 16, 0.07, 0.10, 0.11):SetPoint("CENTER")
-    createDiamond(marker, "OVERLAY", 11, 1, 0.85, 0.40):SetPoint("CENTER")
+    marker:SetSize(20, 20)
+    local markerArrow = marker:CreateTexture(nil, "OVERLAY")
+    markerArrow:SetAllPoints()
+    local markerHasArt = markerArrow:SetTexture(MEDIA_PATH .. "player_arrow.tga") ~= false
+    if not markerHasArt then
+        markerArrow:Hide()
+        markerArrow = nil
+        createDiamond(marker, "ARTWORK", 16, 0.07, 0.10, 0.11):SetPoint("CENTER")
+        createDiamond(marker, "OVERLAY", 11, 1, 0.85, 0.40):SetPoint("CENTER")
+    end
     marker:Hide()
 
     local state = {
         frame = frame,
         hud = hud,
+        compass = compass,
+        compassNeedle = compassNeedle,
+        compassHasArt = compassHasArt,
         north = north,
         compassDot = compassDot,
         marker = marker,
+        markerArrow = markerArrow,
+        viewMode = "3d",
+        saved3DYaw = 0,
+        saved3DPitch = DEFAULT_PITCH,
         camera = {},
         faces = {},
         facePool = {},
@@ -1447,7 +1529,8 @@ function ns.CreateViewer(parent)
         else
             camera.height = terrain.overviewHeight
         end
-        camera.yaw, camera.pitch = 0, DEFAULT_PITCH
+        camera.yaw = 0
+        camera.pitch = state.viewMode == "2d" and MAX_PITCH or DEFAULT_PITCH
         local width, height = self:GetSize()
         local aspect = height > 0 and min(width / height, 1.65) or 1.65
         local overview = 1.10 * max(bounds[3] - bounds[1], terrain.overviewExtentY * aspect)
@@ -1455,6 +1538,49 @@ function ns.CreateViewer(parent)
         camera.scale = nil
         state.wheelFactor = nil
         state.dirty = true
+    end
+
+    function frame:GetViewMode()
+        return state.viewMode
+    end
+
+    function frame:SetViewMode(mode)
+        local normalized = mode == "2d" and "2d" or "3d"
+        if state.viewMode == normalized then
+            return normalized
+        end
+        local camera = state.camera
+        if normalized == "2d" then
+            if state.terrain then
+                state.saved3DYaw = camera.yaw or 0
+                state.saved3DPitch = camera.pitch or DEFAULT_PITCH
+                camera.yaw = 0
+                camera.pitch = MAX_PITCH
+                state.dirty = true
+            end
+        else
+            if state.terrain then
+                camera.yaw = state.saved3DYaw or 0
+                local pitch = state.saved3DPitch or DEFAULT_PITCH
+                if pitch >= MAX_PITCH - 0.05 then
+                    pitch = DEFAULT_PITCH
+                end
+                camera.pitch = clamp(pitch, MIN_PITCH, MAX_PITCH)
+                state.dirty = true
+            end
+        end
+        state.viewMode = normalized
+        if self.OnViewModeChanged then
+            self:OnViewModeChanged(normalized)
+        end
+        return normalized
+    end
+
+    function frame:AlignNorth()
+        if state.terrain and state.camera.yaw ~= 0 then
+            state.camera.yaw = 0
+            state.dirty = true
+        end
     end
 
     function frame:SetTerrain(key, x, y, span)
@@ -1477,7 +1603,7 @@ function ns.CreateViewer(parent)
             return true
         end
         if terrain ~= state.terrain then
-            state.markerX, state.markerY = nil, nil
+            state.markerX, state.markerY, state.markerFacing = nil, nil, nil
         end
         state.drag = nil
         state.terrain = terrain
@@ -1488,15 +1614,16 @@ function ns.CreateViewer(parent)
         return terrain ~= nil
     end
 
-    function frame:SetMarker(x, y)
+    function frame:SetMarker(x, y, facing)
         local markerX, markerY
         if finite(x) and finite(y) and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
             markerX, markerY = x * WORLD_TILES, y * WORLD_TILES
         end
-        if state.markerX == markerX and state.markerY == markerY then
+        local markerFacing = finite(facing) and facing or nil
+        if state.markerX == markerX and state.markerY == markerY and state.markerFacing == markerFacing then
             return
         end
-        state.markerX, state.markerY = markerX, markerY
+        state.markerX, state.markerY, state.markerFacing = markerX, markerY, markerFacing
         if not state.dirty and self:IsVisible() then
             updateMarker(state)
         end
@@ -1514,8 +1641,24 @@ function ns.CreateViewer(parent)
         return projectMapPoint(state, x, y, skipOcclusion, heightAboveGround)
     end
 
+    function frame:ProjectWorldPoint(x, y, heightAboveGround)
+        return projectMapPoint(state, x, y, true, heightAboveGround, nil, true)
+    end
+
     function frame:ProjectNPCPoint(x, y, heightAboveGround)
         return projectMapPoint(state, x, y, false, heightAboveGround, "opaque")
+    end
+
+    function frame:PickMapPoint(screenX, screenY)
+        return pickMapPoint(state, screenX, screenY)
+    end
+
+    function frame:GetCursorMapPoint()
+        if not self:IsVisible() then
+            return
+        end
+        local mouseX, mouseY = cursorPosition(self)
+        return pickMapPoint(state, mouseX, mouseY)
     end
 
     function frame:GetViewSpan()
@@ -1579,6 +1722,29 @@ function ns.CreateViewer(parent)
     function frame:Zoom(factor)
         zoom(state, factor)
     end
+
+    compass:SetScript("OnClick", function(_, button)
+        if button == "RightButton" then
+            frame:SetViewMode(state.viewMode == "2d" and "3d" or "2d")
+        else
+            frame:AlignNorth()
+        end
+    end)
+    compass:SetScript("OnEnter", function(self)
+        if GameTooltip and frame.GetCompassTooltip then
+            local tip = frame:GetCompassTooltip()
+            if tip then
+                GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+                GameTooltip:SetText(tip, 1, 0.94, 0.82, 1, true)
+                GameTooltip:Show()
+            end
+        end
+    end)
+    compass:SetScript("OnLeave", function(self)
+        if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+            GameTooltip:Hide()
+        end
+    end)
 
     frame:SetScript("OnMouseDown", function(self, button)
         if state.terrain and (button == "LeftButton" or button == "RightButton" or button == "MiddleButton") then
