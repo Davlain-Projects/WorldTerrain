@@ -45,7 +45,7 @@ local text = spanish and {
         zoneCard = "Tarjeta de zona",
         allFactions = "Mostrar ambas facciones",
         highDetail = "Detalle alto (terreno y casas)",
-        paintedMap = "Mapa detallado de Blizzard en 3D",
+        paintedMap = "Mapa detallado de Blizzard en 2D",
     },
     pinKinds = {
         quest = "Misión activa",
@@ -118,7 +118,7 @@ local text = spanish and {
         zoneCard = "Zone Info Card",
         allFactions = "Show All Factions",
         highDetail = "High detail (terrain & houses)",
-        paintedMap = "Blizzard detailed map in 3D",
+        paintedMap = "Blizzard detailed map in 2D",
     },
     pinKinds = {
         quest = "Active quest",
@@ -1032,7 +1032,7 @@ local function installOnMap(map, buttonAnchor, canvas)
 
     local function updateMapStyle()
         if viewer.SetMapStyle then
-            viewer:SetMapStyle(paintedMapEnabled() and "painted" or "satellite")
+            viewer:SetMapStyle(paintedMapEnabled() and "auto" or "satellite")
         end
     end
     updateMapStyle()

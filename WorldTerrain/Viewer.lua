@@ -873,7 +873,9 @@ local function updateMesh(state)
     local terrainCount = count
     lightTerrainMesh(state, terrainCount)
     local painted = false
-    if state.mapStyle == "painted" and ns.ApplyPaintedCartography then
+    local usePainted = state.mapStyle == "painted"
+        or (state.mapStyle == "auto" and state.viewMode == "2d")
+    if usePainted and ns.ApplyPaintedCartography then
         count, painted = ns.ApplyPaintedCartography(state, terrainCount, count, MAX_FACES)
     end
     state.paintedActive = painted
@@ -1696,7 +1698,7 @@ function ns.CreateViewer(parent)
     end
 
     function frame:SetMapStyle(style)
-        local normalized = style == "painted" and "painted" or "satellite"
+        local normalized = (style == "painted" or style == "auto") and style or "satellite"
         if state.mapStyle ~= normalized then
             state.mapStyle = normalized
             state.dirty = true
