@@ -24,6 +24,16 @@ def package(destination, addon=ROOT):
             if not ids:
                 raise ValueError("Empty scenery material catalog")
             paths.extend(addon / "SceneryMaterials" / (file_id + ".blp") for file_id in ids)
+            opaque = re.findall(r'^    \[(\d+)\] = "o",$', path.read_text(), re.MULTILINE)
+            paths.extend(addon / "SceneryMaterials" / (file_id + "o.blp") for file_id in opaque)
+        if path.name == "CityViewData.lua":
+            for city, columns, rows, count in re.findall(
+                    r'name = "(\w+)".*columns = (\d+), rows = (\d+), directions = (\d+) }', path.read_text()):
+                parts = int(columns) * int(rows)
+                suffixes = [f"_{part + 1}" for part in range(parts)] if parts > 1 else [""]
+                paths.extend(addon / "CityViews" / f"{city}_{index:02d}{suffix}.blp"
+                             for index in range(int(count)) for suffix in suffixes)
+                paths.append(addon / "CityViews" / f"{city}_mask.tga")
         if path.name == "MaterialFiles.lua":
             ids = re.findall(r"^    \[(\d+)\] = true,$", path.read_text(), re.MULTILINE)
             if not ids:
@@ -33,7 +43,13 @@ def package(destination, addon=ROOT):
             for node in ET.parse(path).getroot().iter():
                 if node.tag.rsplit("}", 1)[-1] == "Script":
                     paths.append(path.parent / node.attrib["file"].replace("\\", "/"))
+    media_dir = addon / "Media"
+    if media_dir.is_dir():
+        paths.extend(sorted(media_dir.glob("*.tga")))
     paths.append(addon / "ATLAS_NOTICE.txt")
+    zone_notice = addon / "ZONE_DATA_NOTICE.txt"
+    if zone_notice.is_file():
+        paths.append(zone_notice)
     if len(set(paths)) != len(paths):
         raise ValueError("Duplicate entries in addon manifest")
     destination = destination.resolve()

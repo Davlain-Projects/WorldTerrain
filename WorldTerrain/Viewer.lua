@@ -11,21 +11,37 @@ local MAX_PITCH = math.pi / 2
 local MAX_FACES = 2 * WORLD_TILES * WORLD_TILES
 local DETAIL_TARGET = 3000
 local DRAG_TARGET = 1152
+local HIGH_DETAIL_TARGET = 3600
+local HIGH_DRAG_TARGET = 1600
 local MAX_SCENERY_FACES = 2400
 local DRAG_SCENERY_FACES = 1850
+local HIGH_SCENERY_FACES = 4600
+-- A still 3D view can show a whole city. Dragging keeps the smaller limits.
+local STILL_MAX_FACES = 12288
+local STILL_SCENERY_FACES = 8500
+local HIGH_DRAG_SCENERY_FACES = 2600
 local MAX_GROUND_OVERLAYS = 1000
+local HIGH_GROUND_OVERLAYS = 1400
 local FOOTPRINT_PADDING = 0.015
 local FOOTPRINT_FEATHER = 0.036
 local FOOTPRINT_RADIUS = FOOTPRINT_PADDING + FOOTPRINT_FEATHER
+local WATER_CELLS = 64
 local GROUND_START_PIXELS_PER_YARD = 0.55
 local GROUND_FULL_PIXELS_PER_YARD = 1.12
+local HIGH_GROUND_START_PIXELS_PER_YARD = 0.38
 local MAX_DETAIL_OVERLAYS = 2600
-local DRAG_DETAIL_OVERLAYS = 760
+local DRAG_DETAIL_OVERLAYS = 0
+local HIGH_DETAIL_OVERLAYS = 2400
+local HIGH_DRAG_DETAIL_OVERLAYS = 0
 local DETAIL_START_PIXELS_PER_YARD = 1.45
 local DETAIL_FULL_PIXELS_PER_YARD = 4.55
 local DETAIL_MAX_OPACITY = 0.65
+local HIGH_DETAIL_START_PIXELS_PER_YARD = 0.90
+local HIGH_DETAIL_FULL_PIXELS_PER_YARD = 3.20
+local HIGH_DETAIL_MAX_OPACITY = 0.78
 local DETAIL_TEXTURE_PATH = "Interface\\AddOns\\WorldTerrain\\Materials\\"
 local SCENERY_TEXTURE_PATH = "Interface\\AddOns\\WorldTerrain\\SceneryMaterials\\"
+local MEDIA_PATH = "Interface\\AddOns\\WorldTerrain\\Media\\"
 local RELIEF_CACHE_SIZE = 24576
 local RELIEF_START_PIXELS_PER_TILE = 64
 local RELIEF_FULL_PIXELS_PER_TILE = 128
@@ -132,6 +148,7 @@ local function prepareTerrain(entry, samples)
     local bounds = type(entry.bounds) == "table" and entry.bounds or {}
     local textures = type(entry.textures) == "table" and entry.textures or {}
     local groundTextures = type(entry.groundTextures) == "table" and entry.groundTextures or {}
+    local water = type(entry.water) == "table" and entry.water or {}
     for tileKey, bytes in pairs(entry.tiles) do
         if finite(tileKey) and tileKey % 1 == 0 and tileKey >= 0 and tileKey < WORLD_TILES ^ 2
             and type(bytes) == "string" and #bytes == samples * samples * 2 then
@@ -147,6 +164,10 @@ local function prepareTerrain(entry, samples)
             end
             local tile = { key = tileKey, x = x, y = y, bytes = bytes, low = low, high = high,
                 order = #terrain.orderedTiles + 1, fileID = fileID, groundID = groundID }
+            local mask = water[tileKey]
+            if type(mask) == "string" and #mask == WATER_CELLS * WATER_CELLS / 8 then
+                tile.water = mask
+            end
             terrain.hasCleanGround = terrain.hasCleanGround or groundID ~= nil
             terrain.tiles[tileKey] = tile
             terrain.orderedTiles[#terrain.orderedTiles + 1] = tile
@@ -267,7 +288,7 @@ local function placeFace(faces, pool, count, camera, a, b, c, eastRise, southRis
     face.fileID = fileID
     face.modelColor = modelColor
     face.blendMode = blendMode
-    face.terrainTile, face.surface, face.detail = nil, nil, nil
+    face.terrainTile, face.surface, face.detail, face.painted = nil, nil, nil, nil
     face.fallbackFileID, face.opacity, face.opacityRight, face.partialShape = nil, nil, nil, nil
     face.detailLayer, face.detailStrength = nil, nil
     face.reliefLeft, face.reliefRight = nil, nil
@@ -585,6 +606,20 @@ local function groundOpacity(bin, x, y, strength)
     return opacity * strength
 end
 
+-- Check the water cells around a point. A point between cells touches several.
+local function touchesWater(mask, u, v)
+    local x, y = u * WATER_CELLS, v * WATER_CELLS
+    for row = max(0, floor(y - 0.5)), min(WATER_CELLS - 1, floor(y + 0.5)) do
+        for column = max(0, floor(x - 0.5)), min(WATER_CELLS - 1, floor(x + 0.5)) do
+            local value = string.byte(mask, row * WATER_CELLS / 8 + floor(column / 8) + 1)
+            if floor(value / 2 ^ (column % 8)) % 2 == 1 then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 local function vertexGroundOpacity(state, tile, bin, u, v)
     local terrain = state.terrain
     local key = (u + v * terrain.samples) * terrain.intervals
@@ -592,6 +627,10 @@ local function vertexGroundOpacity(state, tile, bin, u, v)
     local weight = weights[key]
     if weight == nil then
         weight = groundOpacity(bin, tile.x + u, tile.y + v, state.groundStrength)
+        -- The clean image shows the seabed instead of the water.
+        if weight > 0 and tile.water and touchesWater(tile.water, u, v) then
+            weight = 0
+        end
         weights[key] = weight
     end
     return weight
@@ -721,10 +760,12 @@ local function detailOpacity(state)
     if not ns.SampleTerrainDetail then
         return 0
     end
+    local startScale = state.highDetail and HIGH_DETAIL_START_PIXELS_PER_YARD or DETAIL_START_PIXELS_PER_YARD
+    local fullScale = state.highDetail and HIGH_DETAIL_FULL_PIXELS_PER_YARD or DETAIL_FULL_PIXELS_PER_YARD
+    local maxOpacity = state.highDetail and HIGH_DETAIL_MAX_OPACITY or DETAIL_MAX_OPACITY
     local scale = state.camera.scale / TILE_YARDS
-    local fade = clamp((scale - DETAIL_START_PIXELS_PER_YARD)
-        / (DETAIL_FULL_PIXELS_PER_YARD - DETAIL_START_PIXELS_PER_YARD), 0, 1)
-    return DETAIL_MAX_OPACITY * fade * fade * (3 - 2 * fade)
+    local fade = clamp((scale - startScale) / (fullScale - startScale), 0, 1)
+    return maxOpacity * fade * fade * (3 - 2 * fade)
 end
 
 local function validLayer(fileID, repeats)
@@ -820,10 +861,15 @@ end
 
 local function updateMesh(state)
     local camera, terrain, faces = state.camera, state.terrain, state.faces
-    local target = state.drag and DRAG_TARGET or DETAIL_TARGET
+    local high = state.highDetail == true
+    local still = high and state.viewMode ~= "2d" and not state.drag
+    local maxFaces = still and STILL_MAX_FACES or MAX_FACES
+    local target = state.drag and (high and HIGH_DRAG_TARGET or DRAG_TARGET)
+        or (high and HIGH_DETAIL_TARGET or DETAIL_TARGET)
     local opacity = detailOpacity(state)
-    local detailCapacity = state.drag and DRAG_DETAIL_OVERLAYS or MAX_DETAIL_OVERLAYS
-    if opacity >= 0.025 then
+    local detailCapacity = state.drag and (high and HIGH_DRAG_DETAIL_OVERLAYS or DRAG_DETAIL_OVERLAYS)
+        or (high and HIGH_DETAIL_OVERLAYS or MAX_DETAIL_OVERLAYS)
+    if opacity >= 0.025 and detailCapacity > 0 then
         target = min(target, floor(detailCapacity * 0.8))
     end
     local intervals, step = terrain.intervals, 1
@@ -854,34 +900,50 @@ local function updateMesh(state)
         step = step * 2
     until step > intervals
     local terrainCount = count
-    lightTerrainMesh(state, terrainCount)
+    local usePainted = state.mapStyle == "painted"
+        or (state.mapStyle == "auto" and state.viewMode == "2d")
+    local flatPainted2D = usePainted and state.viewMode == "2d"
+    if not flatPainted2D then
+        lightTerrainMesh(state, terrainCount)
+    else
+        state.reliefStrength = 0
+    end
+    local painted = false
+    if usePainted and ns.ApplyPaintedCartography then
+        count, painted = ns.ApplyPaintedCartography(state, terrainCount, count, MAX_FACES)
+    end
+    state.paintedActive = painted
     local scenery = 0
-    if state.objectsEnabled and ns.AppendScenery then
+    if state.objectsEnabled and ns.AppendScenery and not (painted and state.viewMode == "2d") then
         state.terrainFaceCount = count
         local putFootprint
         state.hasGroundFootprint = false
-        local detailScale = clamp((camera.scale / TILE_YARDS - GROUND_START_PIXELS_PER_YARD)
-            / (GROUND_FULL_PIXELS_PER_YARD - GROUND_START_PIXELS_PER_YARD), 0, 1)
-        if terrain.hasCleanGround and detailScale > 0 then
+        local groundStart = high and HIGH_GROUND_START_PIXELS_PER_YARD or GROUND_START_PIXELS_PER_YARD
+        local detailScale = clamp((camera.scale / TILE_YARDS - groundStart)
+            / (GROUND_FULL_PIXELS_PER_YARD - groundStart), 0, 1)
+        if not painted and terrain.hasCleanGround and detailScale > 0 then
             state.groundStrength = detailScale * detailScale * (3 - 2 * detailScale)
             for _, bin in pairs(state.groundFootprints) do
                 bin.count = 0
             end
             putFootprint = state.putFootprint
         end
-        local sceneBudget = min(MAX_FACES - count, state.drag and DRAG_SCENERY_FACES or MAX_SCENERY_FACES)
+        local sceneCap = state.drag and (high and HIGH_DRAG_SCENERY_FACES or DRAG_SCENERY_FACES)
+            or (still and STILL_SCENERY_FACES or high and HIGH_SCENERY_FACES or MAX_SCENERY_FACES)
+        local sceneBudget = min(maxFaces - count, sceneCap)
         scenery = ns.AppendScenery(state.scenery, state.regionKey, camera,
             state.visibleLeft, state.visibleTop, state.visibleRight, state.visibleBottom,
-            state.drag ~= nil, sceneBudget, project, state.putObjectFace, putFootprint)
+            state.drag ~= nil, sceneBudget, project, state.putObjectFace, putFootprint, high)
         count = count + scenery
         if state.hasGroundFootprint then
             local reservedDetail = opacity >= 0.025 and min(detailCapacity, terrainCount) or 0
-            local capacity = max(0, min(MAX_GROUND_OVERLAYS, MAX_FACES - count - reservedDetail))
+            local groundCap = high and HIGH_GROUND_OVERLAYS or MAX_GROUND_OVERLAYS
+            local capacity = max(0, min(groundCap, maxFaces - count - reservedDetail))
             count = replaceStampedGround(state, terrainCount, count, capacity)
         end
     end
-    if opacity >= 0.025 and count < MAX_FACES then
-        count = addTerrainDetail(state, terrainCount, count, min(detailCapacity, MAX_FACES - count), opacity)
+    if not painted and opacity >= 0.025 and detailCapacity > 0 and count < maxFaces then
+        count = addTerrainDetail(state, terrainCount, count, min(detailCapacity, maxFaces - count), opacity)
     end
     for index = count + 1, lastCount do
         faces[index] = nil
@@ -940,7 +1002,7 @@ local function useSolidTexture(texture, material)
     material.red = nil
 end
 
-local function setTextureAsset(state, texture, asset, repeating)
+local function setTextureAsset(state, texture, asset, repeating, painted2D)
     if repeating then
         if state.repeatingTrilinear ~= false then
             local ok, loaded = pcall(texture.SetTexture, texture, asset, "REPEAT", "REPEAT", "TRILINEAR")
@@ -950,6 +1012,13 @@ local function setTextureAsset(state, texture, asset, repeating)
             end
         end
         return texture:SetTexture(asset, "REPEAT", "REPEAT")
+    end
+    if painted2D and state.clampedLinear ~= false then
+        local ok, loaded = pcall(texture.SetTexture, texture, asset, "CLAMP", "CLAMP", "LINEAR")
+        state.clampedLinear = ok
+        if ok and loaded then
+            return true
+        end
     end
     return texture:SetTexture(asset)
 end
@@ -964,7 +1033,7 @@ local function bindLocalScenery(state, texture, fileID)
     return false
 end
 
-local function bindSurfaceTexture(state, texture, fileID, repeating, detail)
+local function bindSurfaceTexture(state, texture, fileID, repeating, detail, painted2D, opaque)
     if detail and ns.bundledTerrainMaterials and ns.bundledTerrainMaterials[fileID] == true then
         if not state.unavailableLocalDetail[fileID] then
             if setTextureAsset(state, texture, DETAIL_TEXTURE_PATH .. fileID, true) then
@@ -978,6 +1047,15 @@ local function bindSurfaceTexture(state, texture, fileID, repeating, detail)
             return false
         end
     elseif repeating and not detail and ns.sceneryMaterials then
+        -- Building alpha often stores shine. Drawn without blending, it would
+        -- open holes in the map window, so use the copy without alpha.
+        if opaque and ns.sceneryOpaque and ns.sceneryOpaque[fileID]
+            and not state.unavailableOpaqueScenery[fileID] then
+            if setTextureAsset(state, texture, SCENERY_TEXTURE_PATH .. fileID .. "o", true) then
+                return true
+            end
+            state.unavailableOpaqueScenery[fileID] = true
+        end
         local preference = ns.sceneryMaterials[fileID]
         if preference == 1 or preference == 2 then
             if preference == 1 and bindLocalScenery(state, texture, fileID) then
@@ -992,13 +1070,15 @@ local function bindSurfaceTexture(state, texture, fileID, repeating, detail)
             return preference == 2 and bindLocalScenery(state, texture, fileID)
         end
     end
-    return setTextureAsset(state, texture, fileID, repeating)
+    return setTextureAsset(state, texture, fileID, repeating, painted2D)
 end
 
 local function applyFaceMaterial(state, index, texture, face)
     local material = state.materials[index]
     local fileID = face.fileID
     local repeating = face.detail or face.modelColor ~= nil
+    local painted2D = face.painted == true and state.viewMode == "2d"
+    local opaque = face.modelColor ~= nil and face.blendMode == "DISABLE"
     local unavailable = face.detail and state.unavailableDetailTextures
         or (repeating and state.unavailableModelTextures or state.unavailableTextures)
     if fileID and unavailable[fileID] then
@@ -1007,12 +1087,13 @@ local function applyFaceMaterial(state, index, texture, face)
     if fileID and unavailable[fileID] then
         fileID = nil
     end
-    if fileID ~= material.fileID or (fileID and (repeating ~= material.repeating or face.detail ~= material.detail)) then
-        if fileID and not bindSurfaceTexture(state, texture, fileID, repeating, face.detail) then
+    if fileID ~= material.fileID or (fileID and (repeating ~= material.repeating
+        or face.detail ~= material.detail or opaque ~= material.opaque)) then
+        if fileID and not bindSurfaceTexture(state, texture, fileID, repeating, face.detail, painted2D, opaque) then
             unavailable[fileID] = true
             fileID = face.fallbackFileID
             if fileID and not unavailable[fileID]
-                and not bindSurfaceTexture(state, texture, fileID, repeating, face.detail) then
+                and not bindSurfaceTexture(state, texture, fileID, repeating, face.detail, painted2D, opaque) then
                 unavailable[fileID] = true
             end
             if fileID and unavailable[fileID] then
@@ -1023,6 +1104,7 @@ local function applyFaceMaterial(state, index, texture, face)
             material.fileID = fileID
             material.repeating = repeating
             material.detail = face.detail
+            material.opaque = opaque
             material.au = nil
             material.red = nil
         else
@@ -1031,7 +1113,7 @@ local function applyFaceMaterial(state, index, texture, face)
     end
 
     local red, green, blue, reliefLeft, reliefRight
-    local blendMode = fileID and face.blendMode or "BLEND"
+    local blendMode = fileID and (face.blendMode or (painted2D and "DISABLE")) or "BLEND"
     if blendMode == "ALPHAKEY" then
         -- Blend cutout texels over the map already drawn behind them.
         -- The native key mode can punch holes through the composed UI.
@@ -1051,17 +1133,36 @@ local function applyFaceMaterial(state, index, texture, face)
             material.bu, material.bv = face.bu, face.bv
             material.cu, material.cv = face.cu, face.cv
         end
-        local shade = 0.78 + 0.22 * clamp(face.light, 0, 1)
-        if face.reliefLeft then
-            local strength = state.reliefStrength
-            reliefLeft = shade + (face.reliefLeft - shade) * strength
-            reliefRight = shade + (face.reliefRight - shade) * strength
+        local shade
+        if face.painted then
+            if state.viewMode == "2d" then
+                -- Keep Blizzard's native 2D cartography crisp and full-bright.
+                shade = 1
+            else
+                local normLight = clamp((face.light + 0.25) / 1.25, 0, 1)
+                shade = 0.72 + 0.28 * normLight
+            end
+        elseif state.highDetail then
+            if state.viewMode == "2d" then
+                shade = 0.84 + 0.16 * clamp(face.light, 0, 1)
+            else
+                local normLight = clamp((face.light + 0.25) / 1.25, 0, 1)
+                shade = 0.66 + 0.34 * normLight
+            end
+        else
+            shade = 0.78 + 0.22 * clamp(face.light, 0, 1)
+        end
+        if face.reliefLeft and not painted2D then
+            local strength = state.highDetail and min(1, state.reliefStrength * 1.18) or state.reliefStrength
+            reliefLeft = clamp(shade + (face.reliefLeft - shade) * strength, 0, 1)
+            reliefRight = clamp(shade + (face.reliefRight - shade) * strength, 0, 1)
             shade = (2 * reliefLeft + reliefRight) / 3
         end
         red, green, blue = shade, shade, shade
     elseif face.modelColor then
         local color = face.modelColor
-        local shade = (0.64 + 0.36 * clamp(face.light, 0, 1)) / 255
+        local shade = (state.highDetail and (0.58 + 0.42 * clamp(face.light, 0, 1))
+            or (0.64 + 0.36 * clamp(face.light, 0, 1))) / 255
         red, green, blue = floor(color / 65536) * shade,
             (floor(color / 256) % 256) * shade, (color % 256) * shade
     else
@@ -1112,6 +1213,10 @@ local function releaseHiddenMaterials(state)
         state.releasePending = false
         if state.frame:IsVisible() then
             return
+        end
+        if ns.ReleaseCityView then
+            ns.ReleaseCityView(state)
+            state.dirty = true
         end
         for index, material in ipairs(state.materials) do
             if material.fileID then
@@ -1168,22 +1273,40 @@ local function updateMarker(state)
         marker:Hide()
         return
     end
+    if state.markerArrow and state.markerArrow.SetRotation then
+        local angle = (state.markerFacing or 0) + (camera.yaw or 0)
+        state.markerArrow:SetRotation(angle)
+    end
     marker:SetPoint("CENTER", state.frame, "BOTTOMLEFT", x, y)
     marker:Show()
 end
 
 local function updateCompass(state)
     if not state.terrain then
+        if state.compass then
+            state.compass:Hide()
+        end
         state.north:Hide()
         state.compassDot:Hide()
         return
     end
     local north, camera = state.north, state.camera
-    local x = -camera.sinYaw * 15
-    local y = camera.cosYaw * 15
+    if state.compass then
+        state.compass:Show()
+    end
+    if state.compassNeedle and state.compassNeedle.SetRotation then
+        state.compassNeedle:SetRotation(camera.yaw or 0)
+    end
+    local radius = state.compassHasArt and 16 or 15
+    local x = -camera.sinYaw * radius
+    local y = camera.cosYaw * radius
     north:SetPoint("CENTER", state.hud, "TOPRIGHT", -26 + x, -26 + y)
     north:Show()
-    state.compassDot:Show()
+    if not state.compassHasArt then
+        state.compassDot:Show()
+    else
+        state.compassDot:Hide()
+    end
 end
 
 local function refreshMesh(state)
@@ -1193,22 +1316,48 @@ local function refreshMesh(state)
         return
     end
     state.pickGridReady = false
+    local rendered2D = false
     if state.terrain then
         camera.halfWidth, camera.halfHeight = width / 2, height / 2
         camera.scale = min(width, height * 1.65) / camera.span
+        if ns.SnapCityView then
+            ns.SnapCityView(state)
+        end
         camera.sinYaw, camera.cosYaw = sin(camera.yaw), cos(camera.yaw)
         camera.sinPitch, camera.cosPitch = sin(camera.pitch), cos(camera.pitch)
-        updateMesh(state)
+        local usePainted2D = state.viewMode == "2d" and ns.RenderPainted2D ~= nil
+        if usePainted2D and ns.RenderPainted2D(state) then
+            rendered2D = true
+            state.paintedActive = true
+            for index = 1, #state.faces do
+                state.faces[index] = nil
+            end
+        else
+            if ns.HidePainted2D then
+                ns.HidePainted2D(state)
+            end
+            updateMesh(state)
+        end
     else
+        if ns.HidePainted2D then
+            ns.HidePainted2D(state)
+        end
         for index = 1, #state.faces do
             state.faces[index] = nil
         end
     end
     drawFaces(state)
+    if ns.DrawCityView then
+        if state.terrain and not rendered2D then
+            ns.DrawCityView(state)
+        else
+            ns.HideCityView(state)
+        end
+    end
     updateCompass(state)
     updateMarker(state)
     if frame.OnViewChanged then
-        frame:OnViewChanged()
+        pcall(frame.OnViewChanged, frame)
     end
 end
 
@@ -1273,7 +1422,7 @@ local function heightUnderCursor(state, x, y, withScenery)
     end
 end
 
-local function projectMapPoint(state, x, y, skipOcclusion, heightAboveGround, scenery)
+local function projectMapPoint(state, x, y, skipOcclusion, heightAboveGround, scenery, allowOffTerrain)
     local camera = state.camera
     if not state.terrain or not camera.scale or not finite(x) or not finite(y) then
         return
@@ -1281,7 +1430,10 @@ local function projectMapPoint(state, x, y, skipOcclusion, heightAboveGround, sc
     x, y = x * WORLD_TILES, y * WORLD_TILES
     local height = getHeightAt(state.terrain, x, y, state.renderStep)
     if not height then
-        return
+        if not allowOffTerrain then
+            return
+        end
+        height = 0
     end
     if finite(heightAboveGround) then
         height = height + heightAboveGround
@@ -1290,13 +1442,34 @@ local function projectMapPoint(state, x, y, skipOcclusion, heightAboveGround, sc
     if screenX < 0 or screenX > camera.halfWidth * 2 or screenY < 0 or screenY > camera.halfHeight * 2 then
         return
     end
-    if skipOcclusion then
+    if skipOcclusion or allowOffTerrain or state.painted2DActive then
         return screenX, screenY
     end
     local visibleHeight = heightUnderCursor(state, screenX, screenY, scenery)
     if visibleHeight and visibleHeight <= height + 1 then
         return screenX, screenY
     end
+end
+
+local function pickMapPoint(state, screenX, screenY)
+    local camera = state.camera
+    if not state.terrain or not camera.scale or not finite(screenX) or not finite(screenY) then
+        return
+    end
+    if screenX < 0 or screenX > camera.halfWidth * 2 or screenY < 0 or screenY > camera.halfHeight * 2 then
+        return
+    end
+    local height = heightUnderCursor(state, screenX, screenY, false)
+    local tileX, tileY = unproject(camera, screenX, screenY, height or camera.height or 0)
+    if not finite(tileX) or not finite(tileY) then
+        return
+    end
+    local gridX, gridY = tileX / WORLD_TILES, tileY / WORLD_TILES
+    if gridX < 0 or gridX > 1 or gridY < 0 or gridY > 1 then
+        return
+    end
+    local ground = height or getHeightAt(state.terrain, tileX, tileY, state.renderStep)
+    return gridX, gridY, ground
 end
 
 local function clampCenter(camera, terrain)
@@ -1320,7 +1493,7 @@ local function zoom(state, factor, cursorX, cursorY)
         return
     end
     if cursorX and camera.scale then
-        local height = heightUnderCursor(state, cursorX, cursorY, true) or camera.height
+        local height = heightUnderCursor(state, cursorX, cursorY, true) or camera.height or 0
         local oldX, oldY = unproject(camera, cursorX, cursorY, height)
         camera.scale = camera.scale * camera.span / nextSpan
         local newX, newY = unproject(camera, cursorX, cursorY, height)
@@ -1347,7 +1520,7 @@ local function trackDrag(state)
     if dx == 0 and dy == 0 then
         return
     end
-    if state.drag == "LeftButton" then
+    if state.drag == "LeftButton" and state.viewMode ~= "2d" then
         frame:Rotate(-dx * 0.008, dy * 0.007)
     elseif camera.scale then
         local right = dx / camera.scale
@@ -1371,24 +1544,68 @@ function ns.CreateViewer(parent)
 
     local hud = CreateFrame("Frame", nil, frame)
     hud:SetAllPoints()
-    hud:SetFrameLevel(frame:GetFrameLevel() + MAX_FACES / FACES_PER_FRAME + 1)
+    -- City images go above every frame that can hold faces, and the HUD above them.
+    local cityLevel = frame:GetFrameLevel() + STILL_MAX_FACES / FACES_PER_FRAME + 1
+    hud:SetFrameLevel(cityLevel + 1)
+    -- Panels on the map must stay above every frame that can hold faces.
+    frame.overlayLevel = hud:GetFrameLevel() + 10
+
+    local compass = CreateFrame("Button", "WorldTerrainCompass", hud)
+    compass:SetSize(44, 44)
+    compass:SetPoint("CENTER", hud, "TOPRIGHT", -26, -26)
+    if compass.RegisterForClicks then
+        compass:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    end
+    local compassRing = compass:CreateTexture(nil, "ARTWORK")
+    compassRing:SetAllPoints()
+    local compassHasArt = compassRing:SetTexture(MEDIA_PATH .. "compass_ring.tga") ~= false
+    local compassNeedle = compass:CreateTexture(nil, "OVERLAY")
+    compassNeedle:SetSize(38, 38)
+    compassNeedle:SetPoint("CENTER")
+    if compassHasArt then
+        compassHasArt = compassNeedle:SetTexture(MEDIA_PATH .. "compass_needle.tga") ~= false
+    end
+    if not compassHasArt then
+        compassRing:Hide()
+        compassNeedle:Hide()
+    end
+
     local north = hud:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     north:SetText("N")
-    north:SetTextColor(0.93, 0.86, 0.60)
+    north:SetTextColor(0.96, 0.88, 0.62)
     local compassDot = createDiamond(hud, "ARTWORK", 7, 0.73, 0.66, 0.48)
     compassDot:SetPoint("CENTER", hud, "TOPRIGHT", -26, -26)
+    if compassHasArt then
+        compassDot:Hide()
+    end
+
     local marker = CreateFrame("Frame", nil, hud)
-    marker:SetSize(16, 16)
-    createDiamond(marker, "ARTWORK", 16, 0.07, 0.10, 0.11):SetPoint("CENTER")
-    createDiamond(marker, "OVERLAY", 11, 1, 0.85, 0.40):SetPoint("CENTER")
+    marker:SetSize(20, 20)
+    local markerArrow = marker:CreateTexture(nil, "OVERLAY")
+    markerArrow:SetAllPoints()
+    local markerHasArt = markerArrow:SetTexture(MEDIA_PATH .. "player_arrow.tga") ~= false
+    if not markerHasArt then
+        markerArrow:Hide()
+        markerArrow = nil
+        createDiamond(marker, "ARTWORK", 16, 0.07, 0.10, 0.11):SetPoint("CENTER")
+        createDiamond(marker, "OVERLAY", 11, 1, 0.85, 0.40):SetPoint("CENTER")
+    end
     marker:Hide()
 
     local state = {
         frame = frame,
         hud = hud,
+        cityLevel = cityLevel,
+        compass = compass,
+        compassNeedle = compassNeedle,
+        compassHasArt = compassHasArt,
         north = north,
         compassDot = compassDot,
         marker = marker,
+        markerArrow = markerArrow,
+        viewMode = "3d",
+        saved3DYaw = 0,
+        saved3DPitch = DEFAULT_PITCH,
         camera = {},
         faces = {},
         facePool = {},
@@ -1403,6 +1620,7 @@ function ns.CreateViewer(parent)
         unavailableLocalDetail = {},
         unavailableLocalScenery = {},
         unavailableNativeScenery = {},
+        unavailableOpaqueScenery = {},
         layers = {},
         pickGrid = {},
         visibleCount = 0,
@@ -1410,6 +1628,9 @@ function ns.CreateViewer(parent)
         dirty = true,
         terrainCache = {},
         objectsEnabled = true,
+        highDetail = false,
+        mapStyle = "satellite",
+        paintedActive = false,
         scenery = { candidates = {}, candidatePool = {}, points = {} },
         groundFootprints = {},
         groundWeights = {},
@@ -1447,7 +1668,8 @@ function ns.CreateViewer(parent)
         else
             camera.height = terrain.overviewHeight
         end
-        camera.yaw, camera.pitch = 0, DEFAULT_PITCH
+        camera.yaw = 0
+        camera.pitch = state.viewMode == "2d" and MAX_PITCH or DEFAULT_PITCH
         local width, height = self:GetSize()
         local aspect = height > 0 and min(width / height, 1.65) or 1.65
         local overview = 1.10 * max(bounds[3] - bounds[1], terrain.overviewExtentY * aspect)
@@ -1455,6 +1677,63 @@ function ns.CreateViewer(parent)
         camera.scale = nil
         state.wheelFactor = nil
         state.dirty = true
+    end
+
+    function frame:GetViewMode()
+        return state.viewMode
+    end
+
+    function frame:SetViewMode(mode)
+        local normalized = mode == "2d" and "2d" or "3d"
+        if state.viewMode == normalized then
+            return normalized
+        end
+        local camera = state.camera
+        if normalized == "2d" then
+            if state.terrain then
+                -- Keep the place in the middle of the tilted view, which can
+                -- be higher or lower than the camera's reference height.
+                if camera.scale and not state.dirty then
+                    local height = heightUnderCursor(state, camera.halfWidth, camera.halfHeight, true)
+                    if height then
+                        camera.x, camera.y = unproject(camera, camera.halfWidth, camera.halfHeight, height)
+                        camera.height = height
+                        clampCenter(camera, state.terrain)
+                    end
+                end
+                state.flatX, state.flatY = camera.x, camera.y
+                state.saved3DYaw = camera.yaw or 0
+                state.saved3DPitch = camera.pitch or DEFAULT_PITCH
+                camera.yaw = 0
+                camera.pitch = MAX_PITCH
+                state.dirty = true
+            end
+        else
+            if state.terrain then
+                if camera.x ~= state.flatX or camera.y ~= state.flatY then
+                    camera.height = getHeightAt(state.terrain, camera.x, camera.y) or camera.height
+                end
+                camera.yaw = state.saved3DYaw or 0
+                local pitch = state.saved3DPitch or DEFAULT_PITCH
+                if pitch >= MAX_PITCH - 0.05 then
+                    pitch = DEFAULT_PITCH
+                end
+                camera.pitch = clamp(pitch, MIN_PITCH, MAX_PITCH)
+                state.dirty = true
+            end
+        end
+        state.viewMode = normalized
+        if self.OnViewModeChanged then
+            self:OnViewModeChanged(normalized)
+        end
+        return normalized
+    end
+
+    function frame:AlignNorth()
+        if state.terrain and state.camera.yaw ~= 0 then
+            state.camera.yaw = 0
+            state.dirty = true
+        end
     end
 
     function frame:SetTerrain(key, x, y, span)
@@ -1477,7 +1756,7 @@ function ns.CreateViewer(parent)
             return true
         end
         if terrain ~= state.terrain then
-            state.markerX, state.markerY = nil, nil
+            state.markerX, state.markerY, state.markerFacing = nil, nil, nil
         end
         state.drag = nil
         state.terrain = terrain
@@ -1488,15 +1767,16 @@ function ns.CreateViewer(parent)
         return terrain ~= nil
     end
 
-    function frame:SetMarker(x, y)
+    function frame:SetMarker(x, y, facing)
         local markerX, markerY
         if finite(x) and finite(y) and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
             markerX, markerY = x * WORLD_TILES, y * WORLD_TILES
         end
-        if state.markerX == markerX and state.markerY == markerY then
+        local markerFacing = finite(facing) and facing or nil
+        if state.markerX == markerX and state.markerY == markerY and state.markerFacing == markerFacing then
             return
         end
-        state.markerX, state.markerY = markerX, markerY
+        state.markerX, state.markerY, state.markerFacing = markerX, markerY, markerFacing
         if not state.dirty and self:IsVisible() then
             updateMarker(state)
         end
@@ -1510,12 +1790,61 @@ function ns.CreateViewer(parent)
         end
     end
 
+    function frame:Redraw()
+        state.dirty = true
+    end
+
+    function frame:SetHighDetail(enabled)
+        enabled = enabled == true
+        if state.highDetail ~= enabled then
+            state.highDetail = enabled
+            state.dirty = true
+        end
+    end
+
+    function frame:IsHighDetail()
+        return state.highDetail == true
+    end
+
+    function frame:SetMapStyle(style)
+        local normalized = (style == "painted" or style == "auto") and style or "satellite"
+        if state.mapStyle ~= normalized then
+            state.mapStyle = normalized
+            state.dirty = true
+        end
+        return normalized
+    end
+
+    function frame:GetMapStyle()
+        return state.mapStyle
+    end
+
+    function frame:IsPaintedMapActive()
+        return state.paintedActive == true
+    end
+
     function frame:ProjectMapPoint(x, y, skipOcclusion, heightAboveGround)
         return projectMapPoint(state, x, y, skipOcclusion, heightAboveGround)
     end
 
+    function frame:ProjectWorldPoint(x, y, heightAboveGround)
+        return projectMapPoint(state, x, y, true, heightAboveGround, nil, true)
+    end
+
     function frame:ProjectNPCPoint(x, y, heightAboveGround)
         return projectMapPoint(state, x, y, false, heightAboveGround, "opaque")
+    end
+
+    function frame:PickMapPoint(screenX, screenY)
+        return pickMapPoint(state, screenX, screenY)
+    end
+
+    function frame:GetCursorMapPoint()
+        if not self:IsVisible() then
+            return
+        end
+        local mouseX, mouseY = cursorPosition(self)
+        return pickMapPoint(state, mouseX, mouseY)
     end
 
     function frame:GetViewSpan()
@@ -1554,7 +1883,7 @@ function ns.CreateViewer(parent)
     end
 
     function frame:GetVisibleTerrainBounds()
-        if state.terrain and state.camera.scale and #state.faces > 0 then
+        if state.terrain and state.camera.scale and (#state.faces > 0 or state.painted2DActive) then
             return state.visibleLeft / WORLD_TILES, state.visibleTop / WORLD_TILES,
                 state.visibleRight / WORLD_TILES, state.visibleBottom / WORLD_TILES
         end
@@ -1579,6 +1908,29 @@ function ns.CreateViewer(parent)
     function frame:Zoom(factor)
         zoom(state, factor)
     end
+
+    compass:SetScript("OnClick", function(_, button)
+        if button == "RightButton" then
+            frame:SetViewMode(state.viewMode == "2d" and "3d" or "2d")
+        else
+            frame:AlignNorth()
+        end
+    end)
+    compass:SetScript("OnEnter", function(self)
+        if GameTooltip and frame.GetCompassTooltip then
+            local tip = frame:GetCompassTooltip()
+            if tip then
+                GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+                GameTooltip:SetText(tip, 1, 0.94, 0.82, 1, true)
+                GameTooltip:Show()
+            end
+        end
+    end)
+    compass:SetScript("OnLeave", function(self)
+        if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+            GameTooltip:Hide()
+        end
+    end)
 
     frame:SetScript("OnMouseDown", function(self, button)
         if state.terrain and (button == "LeftButton" or button == "RightButton" or button == "MiddleButton") then

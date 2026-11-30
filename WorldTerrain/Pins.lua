@@ -5,16 +5,23 @@ local revision = 0
 local REFRESH_INTERVAL = 0.18
 local CONTEXT_RECHECK_SECONDS = 2
 local MAX_DATA_PINS = 3600
-local MAX_VISIBLE_PINS = 62
-local NPC_SPAN = 8
+local MAX_VISIBLE_PINS = 110
+local NPC_SPAN = 10
 local NPC_INSPECT_SPAN = 0.12 -- 64 yards across
 local QUEST_FOCUS_SPAN = 0.48 -- 256 yards across
+local MEDIA_PATH = "Interface\\AddOns\\WorldTerrain\\Media\\"
 local ART = {
     quest = { "•", 1, 0.83, 0.38, 50, "quests", atlas = "Quest-In-Progress-Icon-yellow", medallion = true },
     start = { "!", 1, 0.88, 0.50, 36, "quests", atlas = "QuestNormal" },
     ["end"] = { "?", 1, 0.92, 0.62, 64, "quests", atlas = "UI-QuestPoi-QuestBangTurnIn", medallion = true },
     npc = { "•", 0.83, 0.90, 0.77, 12, "npcs", texture = [[Interface\Minimap\Tracking\Target]] },
+    service = { "S", 0.96, 0.88, 0.56, 26, "services", texture = [[Interface\Minimap\Tracking\Innkeeper]] },
     route = { "›", 0.74, 0.88, 1, 74, "guides", atlas = "Waypoint-MapPin-Untracked" },
+    dungeon = { "D", 0.48, 0.79, 1.00, 44, "dungeons", texture = MEDIA_PATH .. "pin_dungeon.tga" },
+    raid = { "B", 0.40, 0.92, 0.60, 48, "dungeons", texture = MEDIA_PATH .. "pin_raid.tga" },
+    flight = { "F", 0.95, 0.82, 0.48, 34, "flights", texture = MEDIA_PATH .. "pin_flight_neutral.tga" },
+    transport = { "T", 0.65, 0.85, 0.98, 32, "transports", texture = MEDIA_PATH .. "pin_boat.tga" },
+    cave = { "^", 0.82, 0.74, 0.62, 16, "caves", texture = MEDIA_PATH .. "pin_cave.tga" },
 }
 
 local function public(value)
@@ -155,6 +162,7 @@ local function makeContext(layer)
         uiMapID = nativeMapID,
         regionMapID = region.uiMapID,
         regionKey = region.key,
+        region = region,
         continentID = region.continentID,
         zoneMapIDs = zoneMapIDs,
         playerMapID = playerMapID,
@@ -218,6 +226,10 @@ local function isQuestKind(kind)
     return kind == "quest" or kind == "start" or kind == "end"
 end
 
+local function isWorldPOIKind(kind)
+    return kind == "dungeon" or kind == "raid" or kind == "flight" or kind == "transport" or kind == "cave"
+end
+
 local function collectPins(layer, context)
     local pins, keys, unknown = {}, {}, {}
     local questStates = {}
@@ -273,6 +285,9 @@ local function collectPins(layer, context)
                 x = x, y = y, mapX = candidate.x, mapY = candidate.y, mapID = mapID,
                 kind = kind, label = label, source = stringValue(candidate.source) or provider,
                 description = stringValue(candidate.description),
+                details = public(candidate.details) and type(candidate.details) == "table" and candidate.details or nil,
+                maxSpan = number(candidate.maxSpan) and candidate.maxSpan > 0 and candidate.maxSpan or nil,
+                focusSpan = number(candidate.focusSpan) and candidate.focusSpan > 0 and candidate.focusSpan or nil,
                 questID = questID,
                 npcID = npcID,
                 modelNPC = npcID and (kind == "npc" or (isQuestKind(kind) and (provider == "Atlas"
@@ -343,8 +358,12 @@ local function canFocusQuest(layer, pin)
     return pin and isQuestKind(pin.kind) and layer.viewer.FocusMapPoint
 end
 
+local function canFocusWorldPOI(layer, pin)
+    return pin and isWorldPOIKind(pin.kind) and layer.viewer.FocusMapPoint
+end
+
 local function canActivatePin(layer, pin)
-    return pin and (pin.onClick or canInspectNPC(layer, pin) or canFocusQuest(layer, pin))
+    return pin and (pin.onClick or canInspectNPC(layer, pin) or canFocusQuest(layer, pin) or canFocusWorldPOI(layer, pin))
 end
 
 local function showTooltip(frame, layer)
@@ -356,7 +375,8 @@ local function showTooltip(frame, layer)
     local style = ART[pin.kind]
     GameTooltip:SetOwner(frame, "ANCHOR_CURSOR_RIGHT")
     GameTooltip:SetText(pin.label, 1, 0.94, 0.80, 1, true)
-    GameTooltip:AddLine(text.pinKinds[pin.kind] .. " · " .. pin.source, style[2], style[3], style[4], true)
+    local kindLabel = text.pinKinds and text.pinKinds[pin.kind] or pin.kind
+    GameTooltip:AddLine(kindLabel .. " · " .. pin.source, style[2], style[3], style[4], true)
     if pin.watched then
         GameTooltip:AddLine(text.pinWatched, 0.81, 0.90, 1, true)
     end
@@ -371,6 +391,15 @@ local function showTooltip(frame, layer)
     if pin.description then
         GameTooltip:AddLine(pin.description, 0.84, 0.86, 0.89, true)
     end
+    if pin.details then
+        for _, line in ipairs(pin.details) do
+            if type(line) == "table" and stringValue(line.text) then
+                GameTooltip:AddLine(line.text, line.r or 0.88, line.g or 0.85, line.b or 0.78, true)
+            elseif stringValue(line) then
+                GameTooltip:AddLine(line, 0.86, 0.86, 0.86, true)
+            end
+        end
+    end
     if pin.progress and (not pin.description or not pin.description:find(pin.progress, 1, true)) then
         GameTooltip:AddLine(pin.progress, 0.84, 0.86, 0.89, true)
     end
@@ -384,6 +413,8 @@ local function showTooltip(frame, layer)
         if hint then
             GameTooltip:AddLine(hint, 0.82, 0.93, 1, true)
         end
+    elseif canFocusWorldPOI(layer, pin) and text.pinFocusLocation then
+        GameTooltip:AddLine(text.pinFocusLocation, 0.82, 0.93, 1, true)
     end
     local nearby = frame.nearby
     if nearby and #nearby > 0 then
@@ -400,7 +431,7 @@ end
 
 local function makePinFrame(layer, parent)
     local frame = CreateFrame("Button", nil, parent)
-    frame:SetSize(18, 18)
+    frame:SetSize(22, 22)
     frame:RegisterForClicks("LeftButtonUp")
     frame:SetMouseMotionEnabled(true)
     frame:SetMouseClickEnabled(false)
@@ -469,6 +500,9 @@ local function makePinFrame(layer, parent)
                         span = NPC_INSPECT_SPAN
                     elseif canFocusQuest(layer, pin) then
                         span = math.min(layer.viewer:GetViewSpan() or QUEST_FOCUS_SPAN, QUEST_FOCUS_SPAN)
+                    elseif canFocusWorldPOI(layer, pin) then
+                        local targetSpan = pin.focusSpan or 1.8
+                        span = math.min(layer.viewer:GetViewSpan() or targetSpan, targetSpan)
                     end
                 end
                 if span then
@@ -553,6 +587,7 @@ local function screenCandidates(layer)
     local candidates = {}
     for _, pin in ipairs(layer.pins) do
         if (pin.kind ~= "npc" or span <= NPC_SPAN)
+            and (not pin.maxSpan or span <= pin.maxSpan)
             and (not left or (pin.x >= left and pin.x <= right and pin.y >= top and pin.y <= bottom)) then
             local x, y = viewer:ProjectMapPoint(pin.x, pin.y, true)
             if x and x > 11 and x < width - 11 and y > 11 and y < height - 11
@@ -575,7 +610,7 @@ local function pinLayout(layer)
     local checked = 0
     for _, candidate in ipairs(candidates) do
         checked = checked + 1
-        if checked > 260 or #placed >= MAX_VISIBLE_PINS then
+        if checked > 420 or #placed >= MAX_VISIBLE_PINS then
             break
         end
         if layer.viewer:ProjectMapPoint(candidate.pin.x, candidate.pin.y) then

@@ -9,8 +9,12 @@ local locale = GetLocale()
 local spanish = locale == "esES" or locale == "esMX"
 local text = spanish and {
     title = "Relieve 3D",
-    show = "Ver el relieve en 3D",
-    hide = "Volver al mapa 2D",
+    show = "Ver el mapa 2D / 3D de WorldTerrain",
+    hide = "Volver al mapa nativo",
+    mode2D = "2D",
+    mode3D = "3D",
+    mode2DTip = "Vista 2D cenital continua. Arrastra con clic izquierdo para desplazarte.",
+    mode3DTip = "Vista 3D con relieve y edificios. Arrastra para orbitar e inclinar.",
     region = "Elegir región",
     extraRegions = "Otros terrenos del cliente",
     locate = "Mi ubicación",
@@ -19,32 +23,74 @@ local text = spanish and {
     resetTip = "Volver al ángulo y al zoom iniciales",
     zoomIn = "Acercar",
     zoomOut = "Alejar",
-    layers = "Marcas",
-    layersTip = "Filtra misiones, PNJ y guías. Acércate para ver los PNJ. Solo aparecen lugares con coordenadas de mapa.",
+    layers = "Capas",
+    layersTip = "Filtra misiones, mazmorras, vuelos, barcos, cuevas y etiquetas.",
+    layerSections = { adventure = "Aventura", world = "Enciclopedia del mundo", map = "Cartografía" },
     objectsOn = "Objetos: sí",
     objectsOff = "Objetos: no",
     objectsTipOn = "Oculta las construcciones y los objetos 3D. El relieve sigue visible. Acércate para ver los objetos cuando están activados.",
     objectsTipOff = "Muestra las construcciones y los objetos 3D. Acércate para verlos sobre el terreno.",
-    filters = { quests = "Misiones", npcs = "NPC", npcModels = "PNJ en 3D", guides = "Guías", labels = "Nombres al acercar" },
-    pinKinds = { quest = "Misión activa", start = "Inicio de misión", ["end"] = "Entrega de misión", npc = "Ubicación de PNJ", route = "Paso de guía" },
+    filters = {
+        quests = "Misiones",
+        services = "Servicios de ciudad (Questie)",
+        npcs = "NPC observados",
+        npcModels = "PNJ en 3D",
+        cityViews = "Vistas detalladas de ciudades",
+        guides = "Guías",
+        dungeons = "Mazmorras y bandas",
+        flights = "Maestros de vuelo",
+        transports = "Barcos y zepelines",
+        routes = "Rutas de vuelo y mar",
+        caves = "Cuevas y minas",
+        zoneLevels = "Niveles de zona",
+        labels = "Nombres al acercar",
+        zoneCard = "Tarjeta de zona",
+        allFactions = "Mostrar ambas facciones",
+        highDetail = "Detalle alto (terreno y casas)",
+        paintedMap = "Mapa detallado de Blizzard en 2D",
+    },
+    pinKinds = {
+        quest = "Misión activa",
+        start = "Inicio de misión",
+        ["end"] = "Entrega de misión",
+        npc = "Ubicación de PNJ",
+        service = "Servicio de ciudad",
+        route = "Paso de guía",
+        dungeon = "Mazmorra",
+        raid = "Banda",
+        flight = "Maestro de vuelo",
+        transport = "Transporte",
+        cave = "Cueva / Mina",
+    },
     pinWatched = "En seguimiento",
     pinInspect = "Acercarse al PNJ",
     pinInspectShift = "Mayús + clic para acercarse al PNJ",
     pinFocusQuest = "Clic para centrar el mapa en la misión",
     pinFocusQuestShift = "Mayús + clic para centrar el mapa en la misión",
+    pinFocusLocation = "Clic para centrar el mapa aquí",
     pinNearby = "Cerca de aquí",
     pinMore = "+ %d más",
     pinUnavailable = "Misiones activas sin ubicación en esta vista",
     pinEmpty = "No hay marcas visibles aquí.",
-    help = "Arrastra para girar e inclinar  ·  Clic derecho y arrastra para desplazar  ·  Rueda para acercar",
+    help = "Arrastra para girar e inclinar  ·  Clic der. desplaza  ·  Rueda acerca",
     compactHelp = "Gira al arrastrar · Clic der. mueve · Rueda acerca",
+    help2D = "Arrastra para desplazar el mapa  ·  Rueda acerca  ·  Clic der. en brújula: 3D",
+    compactHelp2D = "Arrastra mueve · Rueda acerca",
+    compassTip = "Brújula (%s · %d°)\nClic izquierdo: alinear al Norte\nClic derecho: alternar 2D / 3D",
+    playerCoord = "Jugador: %.1f, %.1f",
+    cursorCoord = "Cursor: %.1f, %.1f",
+    cursorZoneCoord = "Cursor: %.1f, %.1f · %s",
     empty = "No hay datos de relieve instalados.",
     world = "Elige una región para explorar. Estás viendo %s.",
     missing = "Sin relieve para el mapa abierto. Estás viendo %s.",
 } or {
     title = "3D Terrain",
-    show = "Show 3D terrain",
-    hide = "Return to the 2D map",
+    show = "Show WorldTerrain 2D / 3D map",
+    hide = "Return to the native map",
+    mode2D = "2D",
+    mode3D = "3D",
+    mode2DTip = "Continuous top-down 2D view. Left-drag to pan.",
+    mode3DTip = "Interactive 3D terrain and buildings. Left-drag to orbit and tilt.",
     region = "Choose region",
     extraRegions = "Other client terrain",
     locate = "My location",
@@ -53,25 +99,63 @@ local text = spanish and {
     resetTip = "Restore the starting camera angle and zoom",
     zoomIn = "Zoom in",
     zoomOut = "Zoom out",
-    layers = "Markers",
-    layersTip = "Filter quests, NPCs and guides. Zoom in to see NPCs. Markers require a known map location.",
+    layers = "Layers",
+    layersTip = "Filter quests, dungeons, flights, ships, caves and labels.",
+    layerSections = { adventure = "Adventure", world = "World Encyclopedia", map = "Cartography" },
     objectsOn = "Objects: On",
     objectsOff = "Objects: Off",
     objectsTipOn = "Hide buildings and 3D objects. Terrain elevation stays visible. Zoom in to see objects when enabled.",
     objectsTipOff = "Show buildings and 3D objects. Zoom in to see them rise above the terrain.",
-    filters = { quests = "Quests", npcs = "NPCs", npcModels = "3D NPCs", guides = "Guides", labels = "Names when zoomed in" },
-    pinKinds = { quest = "Active quest", start = "Quest start", ["end"] = "Quest turn-in", npc = "NPC location", route = "Guide step" },
+    filters = {
+        quests = "Quests",
+        services = "City services (Questie)",
+        npcs = "Observed NPCs",
+        npcModels = "3D NPCs",
+        cityViews = "Detailed city views",
+        guides = "Guides",
+        dungeons = "Dungeons & Raids",
+        flights = "Flight Masters",
+        transports = "Boats & Zeppelins",
+        routes = "Flight & Sea Routes",
+        caves = "Caves & Mines",
+        zoneLevels = "Zone Level Ranges",
+        labels = "Names when zoomed in",
+        zoneCard = "Zone Info Card",
+        allFactions = "Show All Factions",
+        highDetail = "High detail (terrain & houses)",
+        paintedMap = "Blizzard detailed map in 2D",
+    },
+    pinKinds = {
+        quest = "Active quest",
+        start = "Quest start",
+        ["end"] = "Quest turn-in",
+        npc = "NPC location",
+        service = "City service",
+        route = "Guide step",
+        dungeon = "Dungeon",
+        raid = "Raid",
+        flight = "Flight master",
+        transport = "Transport",
+        cave = "Cave / Mine",
+    },
     pinWatched = "Watched quest",
     pinInspect = "Zoom in on this NPC",
     pinInspectShift = "Shift-click to zoom in on this NPC",
     pinFocusQuest = "Click to center the map on this quest",
     pinFocusQuestShift = "Shift-click to center the map on this quest",
+    pinFocusLocation = "Click to center the map here",
     pinNearby = "Near this spot",
     pinMore = "+ %d more",
     pinUnavailable = "Active quests without a location in this view",
     pinEmpty = "No markers are visible here.",
     help = "Drag to orbit and tilt  ·  Right-drag to pan  ·  Scroll to zoom",
     compactHelp = "Drag to orbit · Right-drag to pan · Scroll to zoom",
+    help2D = "Drag to pan the map  ·  Scroll to zoom  ·  Right-click compass: 3D",
+    compactHelp2D = "Drag to pan · Scroll to zoom",
+    compassTip = "Compass (%s · %d°)\nLeft-click: align North\nRight-click: toggle 2D / 3D",
+    playerCoord = "Player: %.1f, %.1f",
+    cursorCoord = "Cursor: %.1f, %.1f",
+    cursorZoneCoord = "Cursor: %.1f, %.1f · %s",
     empty = "No elevation data is installed.",
     world = "Choose a region to explore. Showing %s.",
     missing = "Terrain is unavailable for the open map. Showing %s.",
@@ -269,6 +353,12 @@ local function returnToNativeMap(map, scroll, region, x, y, span, regionChosen)
     if not mapX or not map.InstantPanAndZoom or not scroll.HasZoomLevels or not scroll:HasZoomLevels() then
         return
     end
+    if type(OpenMapAPI) == "table" and type(OpenMapAPI.IsStitched) == "function" then
+        local ok, stitched = pcall(OpenMapAPI.IsStitched)
+        if ok and stitched then
+            return
+        end
+    end
     local minScale, maxScale = scroll:GetScaleForMinZoom(), scroll:GetScaleForMaxZoom()
     if not isNumber(minScale) or not isNumber(maxScale) or maxScale <= minScale then
         return
@@ -422,10 +512,22 @@ local function makeZoomButton(name, parent, zoomIn, tooltip)
     return button
 end
 
+local PANEL_PARCHMENT = "Interface\\AddOns\\WorldTerrain\\Media\\panel_parchment.tga"
+
 local function background(frame, r, g, b)
     local fill = frame:CreateTexture(nil, "BACKGROUND")
     fill:SetAllPoints()
     fill:SetColorTexture(r, g, b, 1)
+end
+
+local function parchmentBackground(frame, r, g, b)
+    local fill = frame:CreateTexture(nil, "BACKGROUND")
+    fill:SetAllPoints()
+    if fill:SetTexture(PANEL_PARCHMENT) == false then
+        fill:SetColorTexture(r, g, b, 1)
+    else
+        fill:SetVertexColor(0.86, 0.80, 0.70, 0.96)
+    end
 end
 
 local function navigationTrim(frame, onTop)
@@ -445,6 +547,40 @@ local function objectsEnabled()
     return type(WorldTerrainSettings) ~= "table" or WorldTerrainSettings.objects ~= false
 end
 
+local function highDetailEnabled()
+    return type(WorldTerrainSettings) ~= "table" or WorldTerrainSettings.highDetail ~= false
+end
+
+local function paintedMapEnabled()
+    return type(WorldTerrainSettings) ~= "table" or WorldTerrainSettings.paintedMap ~= false
+end
+
+local function savedViewMode()
+    if type(WorldTerrainSettings) == "table" and WorldTerrainSettings.viewMode == "2d" then
+        return "2d"
+    end
+    return "3d"
+end
+
+local function setButtonActive(button, active)
+    local normal = button:GetNormalTexture()
+    if normal then
+        if active then
+            normal:SetVertexColor(1.0, 0.84, 0.48)
+        else
+            normal:SetVertexColor(0.82, 0.78, 0.72)
+        end
+    end
+    local label = button:GetFontString()
+    if label then
+        if active then
+            label:SetTextColor(1.0, 0.96, 0.82)
+        else
+            label:SetTextColor(0.86, 0.78, 0.60)
+        end
+    end
+end
+
 local function resolveZoneNames(region)
     if region.zoneNames then
         return region.zoneNames
@@ -453,17 +589,48 @@ local function resolveZoneNames(region)
     for _, position in ipairs(region.zones or {}) do
         local info = mapInfo(position[1])
         if info and plain(info.name) and type(info.name) == "string" and info.name ~= "" then
-            names[#names + 1] = { name = info.name, x = position[2], y = position[3] }
+            names[#names + 1] = { mapID = position[1], name = info.name, x = position[2], y = position[3] }
         end
     end
     region.zoneNames = names
     return names
 end
 
+local function resolveSeaLabels(region)
+    if region.seaLabels then
+        return region.seaLabels
+    end
+    local seas = {}
+    local ZoneInfo = addon.ZoneInfo
+    local data = addon.zoneData
+    if ZoneInfo and data and data.seas and isNumber(region.continentID) then
+        for _, sea in ipairs(data.seas) do
+            if sea.continent == region.continentID then
+                local gx, gy = ZoneInfo.WorldToGrid(region, sea.north, sea.west)
+                if gx then
+                    local name = sea.name
+                    if C_Map and C_Map.GetAreaInfo and isNumber(sea.areaID) then
+                        local areaName = C_Map.GetAreaInfo(sea.areaID)
+                        if plain(areaName) and type(areaName) == "string" and areaName ~= "" then
+                            name = areaName
+                        end
+                    end
+                    seas[#seas + 1] = { name = name, x = gx, y = gy }
+                end
+            end
+        end
+    end
+    region.seaLabels = seas
+    return seas
+end
+
 local function attachZoneLabels(viewer, getActiveRegion, hasPinInRect)
     local layer = viewer:GetAnnotationLayer()
     local labels = {}
+    local subLabels = {}
+    local seaLabels = {}
     local visibleCount = 0
+    local visibleSeaCount = 0
     local widths = {}
 
     local function getLabel(index)
@@ -478,25 +645,57 @@ local function attachZoneLabels(viewer, getActiveRegion, hasPinInRect)
         return label
     end
 
+    local function getSubLabel(index)
+        local sub = subLabels[index]
+        if not sub then
+            sub = layer:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+            sub:SetShadowColor(0.02, 0.03, 0.04, 1)
+            sub:SetShadowOffset(1, -1)
+            subLabels[index] = sub
+        end
+        return sub
+    end
+
+    local function getSeaLabel(index)
+        local sea = seaLabels[index]
+        if not sea then
+            sea = layer:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+            sea:SetTextColor(0.62, 0.74, 0.80, 0.75)
+            sea:SetShadowColor(0.02, 0.04, 0.06, 0.9)
+            sea:SetShadowOffset(1, -1)
+            seaLabels[index] = sea
+        end
+        return sea
+    end
+
     local function showVisibleLabels()
         local region = getActiveRegion()
         local span = viewer:GetViewSpan()
-        if not region or not span or span < 3 then
-            return 0
+        if not region or not span or span < 1.2
+            or (viewer.IsPaintedMapActive and viewer:IsPaintedMapActive() and span < 5) then
+            return 0, 0
         end
         local width, height = viewer:GetSize()
+        local ZoneInfo = addon.ZoneInfo
+        local showLevels = not addon.IsPinLayerEnabled or addon.IsPinLayerEnabled("zoneLevels")
+        local playerLevel = ZoneInfo and ZoneInfo.GetPlayerLevel()
         local candidates = {}
         for _, zone in ipairs(resolveZoneNames(region)) do
             local x, y = viewer:ProjectMapPoint(zone.x, zone.y)
-            if x and y > 15 and y < height - 15 then
+            if x and y > 18 and y < height - 18 then
                 local dx, dy = x - width / 2, y - height / 2
-                candidates[#candidates + 1] = { x = x, y = y, score = dx * dx + dy * dy, name = zone.name }
+                local meta = ZoneInfo and zone.mapID and ZoneInfo.GetZoneMeta(zone.mapID)
+                candidates[#candidates + 1] = {
+                    x = x, y = y, score = dx * dx + dy * dy,
+                    name = zone.name, meta = meta,
+                }
             end
         end
         table.sort(candidates, function(left, right)
             return left.score == right.score and left.name < right.name or left.score < right.score
         end)
         local placed = {}
+        local limit = 24
         for _, candidate in ipairs(candidates) do
             local label = getLabel(#placed + 1)
             local name, x, y = candidate.name, candidate.x, candidate.y
@@ -506,45 +705,109 @@ local function attachZoneLabels(viewer, getActiveRegion, hasPinInRect)
                 halfWidth = label:GetStringWidth() / 2 + 6
                 widths[name] = halfWidth
             end
+            local meta = candidate.meta
+            local lvlText, lr, lg, lb
+            if showLevels and ZoneInfo and meta and not meta.city and meta.min and meta.max then
+                lvlText, lr, lg, lb = ZoneInfo.FormatLevelRange(meta.min, meta.max, playerLevel)
+            end
+            local rowHeight = lvlText and 29 or 21
             if x - halfWidth > 8 and x + halfWidth < width - 8
-                and not hasPinInRect(x - halfWidth, y - 10, x + halfWidth, y + 10)
+                and not hasPinInRect(x - halfWidth, y - 12, x + halfWidth, y + 12)
                 and (y < height - 57 or x + halfWidth < width - 56) then
                 local overlaps
                 for _, previous in ipairs(placed) do
-                    if math.abs(y - previous.y) < 21 and math.abs(x - previous.x) < halfWidth + previous.halfWidth then
+                    if math.abs(y - previous.y) < math.max(rowHeight, previous.rowHeight)
+                        and math.abs(x - previous.x) < halfWidth + previous.halfWidth then
                         overlaps = true
                         break
                     end
                 end
                 if not overlaps then
-                    placed[#placed + 1] = { x = x, y = y, halfWidth = halfWidth }
+                    local slotIndex = #placed + 1
+                    placed[slotIndex] = { x = x, y = y, halfWidth = halfWidth, rowHeight = rowHeight }
                     label:SetText(name)
+                    if meta and meta.city then
+                        label:SetTextColor(1.00, 0.89, 0.56)
+                    else
+                        label:SetTextColor(0.98, 0.93, 0.80)
+                    end
                     label:ClearAllPoints()
-                    label:SetPoint("CENTER", layer, "BOTTOMLEFT", x, y)
+                    label:SetPoint("CENTER", layer, "BOTTOMLEFT", x, lvlText and (y + 5) or y)
                     label:Show()
-                    if #placed == LABEL_LIMIT then
+                    local sub = getSubLabel(slotIndex)
+                    if lvlText then
+                        sub:SetText("(" .. lvlText .. ")")
+                        sub:SetTextColor(lr, lg, lb)
+                        sub:ClearAllPoints()
+                        sub:SetPoint("CENTER", layer, "BOTTOMLEFT", x, y - 7)
+                        sub:Show()
+                    else
+                        sub:Hide()
+                    end
+                    if #placed == limit then
                         break
                     end
                 end
             end
         end
-        return #placed
+
+        local seaCount = 0
+        if span >= 8 and viewer.ProjectWorldPoint then
+            for _, sea in ipairs(resolveSeaLabels(region)) do
+                local sx, sy = viewer:ProjectWorldPoint(sea.x, sea.y, 0)
+                if sx and sx > 44 and sx < width - 44 and sy > 24 and sy < height - 24
+                    and (sy < height - 60 or sx < width - 64) then
+                    seaCount = seaCount + 1
+                    local seaLabel = getSeaLabel(seaCount)
+                    seaLabel:SetText(sea.name)
+                    seaLabel:ClearAllPoints()
+                    seaLabel:SetPoint("CENTER", layer, "BOTTOMLEFT", sx, sy)
+                    seaLabel:Show()
+                end
+            end
+        end
+        return #placed, seaCount
     end
 
     function viewer:OnViewChanged()
-        local count = showVisibleLabels()
+        local count, seaCount = showVisibleLabels()
         for index = count + 1, #labels do
             labels[index]:Hide()
+            if subLabels[index] then
+                subLabels[index]:Hide()
+            end
         end
-        visibleCount = count
+        for index = seaCount + 1, #seaLabels do
+            seaLabels[index]:Hide()
+        end
+        visibleCount, visibleSeaCount = count, seaCount
     end
 
     return function()
         for index = 1, visibleCount do
             labels[index]:Hide()
+            if subLabels[index] then
+                subLabels[index]:Hide()
+            end
         end
-        visibleCount = 0
+        for index = 1, visibleSeaCount do
+            seaLabels[index]:Hide()
+        end
+        visibleCount, visibleSeaCount = 0, 0
     end
+end
+
+local function isOpenMapLoaded()
+    if type(OpenMapAPI) == "table" then
+        return true
+    end
+    if C_AddOns and C_AddOns.IsAddOnLoaded then
+        local ok, loaded = pcall(C_AddOns.IsAddOnLoaded, "OpenMap")
+        if ok and loaded then
+            return true
+        end
+    end
+    return false
 end
 
 local function installOnMap(map, buttonAnchor, canvas)
@@ -558,19 +821,22 @@ local function installOnMap(map, buttonAnchor, canvas)
     end
     local activeRegion
     local lastMapID
-    local markedRegion, markedX, markedY
+    local markedRegion, markedX, markedY, markedFacing
+    local playerMapX, playerMapY
     local firstX, firstY, firstSpan, chosenRegion
     local refreshElapsed = 0
+    local hoverElapsed = 0
     local toggle = makeButton("WorldTerrainToggle", buttonAnchor, "3D", 44)
     local maximize = buttonAnchor.MaximizeMinimizeFrame
     -- The stock map title and border are separate overlay frames.
     toggle:SetFrameStrata("DIALOG")
     toggle:SetFrameLevel(math.max(buttonAnchor:GetFrameLevel(),
         maximize and maximize:GetFrameLevel() or 0) + 2)
+    local openMapOffset = isOpenMapLoaded() and -38 or -5
     if maximize then
-        toggle:SetPoint("RIGHT", maximize, "LEFT", -5, 0)
+        toggle:SetPoint("RIGHT", maximize, "LEFT", openMapOffset, 0)
     else
-        toggle:SetPoint("TOPRIGHT", buttonAnchor, "TOPRIGHT", -44, -3)
+        toggle:SetPoint("TOPRIGHT", buttonAnchor, "TOPRIGHT", openMapOffset - 39, -3)
     end
     setTooltip(toggle, function()
         return toggle:GetText() == "3D" and text.show or text.hide
@@ -581,16 +847,16 @@ local function installOnMap(map, buttonAnchor, canvas)
     overlay:SetFrameStrata("DIALOG")
     overlay:EnableMouse(true)
     overlay:Hide()
-    background(overlay, 0.05, 0.075, 0.09)
+    background(overlay, 0.04, 0.06, 0.075)
 
     local toolbar = CreateFrame("Frame", nil, overlay)
     toolbar:SetPoint("TOPLEFT")
     toolbar:SetPoint("TOPRIGHT")
     toolbar:SetHeight(37)
-    background(toolbar, 0.086, 0.065, 0.045)
+    parchmentBackground(toolbar, 0.092, 0.070, 0.048)
     navigationTrim(toolbar, false)
 
-    local selector = makeButton("WorldTerrainRegion", toolbar, text.region, 164, text.region)
+    local selector = makeButton("WorldTerrainRegion", toolbar, text.region, 152, text.region)
     selector:SetPoint("TOPLEFT", toolbar, "TOPLEFT", 10, -7)
     local regionText = selector:GetFontString()
     regionText:ClearAllPoints()
@@ -606,7 +872,12 @@ local function installOnMap(map, buttonAnchor, canvas)
     setTooltip(selector, function()
         return activeRegion and (text.region .. " · " .. activeRegion.title) or text.region
     end)
-    local layers = makeButton("WorldTerrainLayers", toolbar, text.layers, 90, text.layersTip)
+
+    -- Segmented 2D / 3D autonomous view switcher inside WorldTerrain.
+    local mode2D = makeButton("WorldTerrainMode2D", toolbar, text.mode2D, 36, text.mode2DTip)
+    local mode3D = makeButton("WorldTerrainMode3D", toolbar, text.mode3D, 36, text.mode3DTip)
+
+    local layers = makeButton("WorldTerrainLayers", toolbar, text.layers, 86, text.layersTip)
     if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("Map-Filter-Button") then
         local icon = layers:CreateTexture(nil, "ARTWORK")
         icon:SetAtlas("Map-Filter-Button")
@@ -621,51 +892,88 @@ local function installOnMap(map, buttonAnchor, canvas)
     local zoomOut = makeZoomButton("WorldTerrainZoomOut", toolbar, false, text.zoomOut)
     local zoomIn = makeZoomButton("WorldTerrainZoomIn", toolbar, true, text.zoomIn)
     zoomIn:SetPoint("RIGHT", zoomOut, "LEFT", -4, 0)
-    local reset = makeButton("WorldTerrainReset", toolbar, text.reset, 92, text.resetTip)
+    local reset = makeButton("WorldTerrainReset", toolbar, text.reset, 88, text.resetTip)
     reset:SetPoint("RIGHT", zoomIn, "LEFT", -6, 0)
-    local locate = makeButton("WorldTerrainLocate", toolbar, text.locate, 102, text.locateTip)
+    local locate = makeButton("WorldTerrainLocate", toolbar, text.locate, 98, text.locateTip)
 
     local compact
     local hint
+    local coordsText
+    local viewer
+    local function updateHintText()
+        if not hint then
+            return
+        end
+        local is2D = viewer and viewer.GetViewMode and viewer:GetViewMode() == "2d"
+        if is2D then
+            hint:SetText(compact and text.compactHelp2D or text.help2D)
+        else
+            hint:SetText(compact and text.compactHelp or text.help)
+        end
+    end
+
     local function layoutToolbar(width)
-        local narrow = width < 644
-        selector:SetWidth(narrow and width > 0 and math.max(90, math.min(164, width - 203)) or 164)
+        local narrow = width < 720
+        selector:SetWidth(narrow and width > 0 and math.max(90, math.min(152, width - 270)) or 152)
         if compact == narrow then
             return
         end
         compact = narrow
-        if hint then
-            hint:SetText(narrow and text.compactHelp or text.help)
-        end
+        updateHintText()
         toolbar:SetHeight(narrow and 64 or 37)
         zoomOut:ClearAllPoints()
         zoomOut:SetPoint("TOPRIGHT", toolbar, "TOPRIGHT", -10, narrow and -34 or -7)
         locate:ClearAllPoints()
+        mode2D:ClearAllPoints()
+        mode3D:ClearAllPoints()
         layers:ClearAllPoints()
         objects:ClearAllPoints()
         if narrow then
+            mode2D:SetPoint("LEFT", selector, "RIGHT", 6, 0)
+            mode3D:SetPoint("LEFT", mode2D, "RIGHT", 2, 0)
             locate:SetPoint("TOPLEFT", toolbar, "TOPLEFT", 10, -34)
             layers:SetPoint("TOPRIGHT", toolbar, "TOPRIGHT", -10, -7)
             objects:SetPoint("RIGHT", layers, "LEFT", -5, 0)
         else
+            mode2D:SetPoint("LEFT", selector, "RIGHT", 6, 0)
+            mode3D:SetPoint("LEFT", mode2D, "RIGHT", 2, 0)
+            layers:SetPoint("LEFT", mode3D, "RIGHT", 6, 0)
+            objects:SetPoint("LEFT", layers, "RIGHT", 5, 0)
             locate:SetPoint("RIGHT", reset, "LEFT", -6, 0)
-            layers:SetPoint("LEFT", selector, "RIGHT", 6, 0)
-            objects:SetPoint("LEFT", layers, "RIGHT", 6, 0)
+        end
+        if coordsText and hint then
+            coordsText:ClearAllPoints()
+            hint:ClearAllPoints()
+            if narrow then
+                coordsText:SetPoint("BOTTOMLEFT", coordsText:GetParent(), "BOTTOMLEFT", 10, 6)
+                coordsText:SetPoint("BOTTOMRIGHT", coordsText:GetParent(), "BOTTOMRIGHT", -10, 6)
+                coordsText:SetJustifyH("CENTER")
+                hint:Hide()
+            else
+                coordsText:SetPoint("BOTTOMLEFT", coordsText:GetParent(), "BOTTOMLEFT", 10, 6)
+                coordsText:SetJustifyH("LEFT")
+                hint:SetPoint("BOTTOMRIGHT", hint:GetParent(), "BOTTOMRIGHT", -10, 6)
+                hint:SetJustifyH("RIGHT")
+                hint:Show()
+            end
         end
     end
-    layoutToolbar(overlay:GetWidth())
 
     local footer = CreateFrame("Frame", nil, overlay)
     footer:SetPoint("BOTTOMLEFT")
     footer:SetPoint("BOTTOMRIGHT")
     footer:SetHeight(28)
-    background(footer, 0.086, 0.065, 0.045)
+    parchmentBackground(footer, 0.092, 0.070, 0.048)
     navigationTrim(footer, true)
+    coordsText = footer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    coordsText:SetPoint("BOTTOMLEFT", footer, "BOTTOMLEFT", 10, 6)
+    coordsText:SetJustifyH("LEFT")
+    coordsText:SetTextColor(0.95, 0.84, 0.56)
+    coordsText:SetText("")
     hint = footer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    hint:SetPoint("BOTTOMLEFT", footer, "BOTTOMLEFT", 10, 6)
     hint:SetPoint("BOTTOMRIGHT", footer, "BOTTOMRIGHT", -10, 6)
-    hint:SetJustifyH("CENTER")
-    hint:SetText(compact and text.compactHelp or text.help)
+    hint:SetJustifyH("RIGHT")
+    hint:SetTextColor(0.80, 0.74, 0.62)
     local status = footer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     status:SetPoint("TOPLEFT", footer, "TOPLEFT", 10, -6)
     status:SetPoint("TOPRIGHT", footer, "TOPRIGHT", -10, -6)
@@ -673,14 +981,90 @@ local function installOnMap(map, buttonAnchor, canvas)
     status:SetJustifyH("CENTER")
     status:Hide()
 
-    local viewer = addon.CreateViewer(overlay)
+    viewer = addon.CreateViewer(overlay)
     viewer:SetPoint("TOPLEFT", toolbar, "BOTTOMLEFT")
     viewer:SetPoint("BOTTOMRIGHT", footer, "TOPRIGHT")
+    layoutToolbar(overlay:GetWidth())
+
+    local function syncViewModeButtons()
+        local mode = viewer.GetViewMode and viewer:GetViewMode() or "3d"
+        setButtonActive(mode2D, mode == "2d")
+        setButtonActive(mode3D, mode == "3d")
+        updateHintText()
+    end
+
+    local function applyViewMode(mode, persist)
+        if viewer.SetViewMode then
+            viewer:SetViewMode(mode)
+        end
+        if persist then
+            if type(WorldTerrainSettings) ~= "table" then
+                WorldTerrainSettings = {}
+            end
+            WorldTerrainSettings.viewMode = mode == "2d" and "2d" or "3d"
+        end
+        syncViewModeButtons()
+    end
+
+    viewer.OnViewModeChanged = function(_, mode)
+        if type(WorldTerrainSettings) ~= "table" then
+            WorldTerrainSettings = {}
+        end
+        WorldTerrainSettings.viewMode = mode
+        syncViewModeButtons()
+    end
+
+    viewer.GetCompassTooltip = function()
+        local yaw, pitch = viewer:GetCameraOrientation()
+        local deg = yaw and math.floor(((-math.deg(yaw)) % 360 + 360) % 360 + 0.5) or 0
+        local modeLabel = viewer.GetViewMode and viewer:GetViewMode() == "2d" and "2D" or "3D"
+        return text.compassTip:format(modeLabel, deg)
+    end
+
+    mode2D:SetScript("OnClick", function()
+        applyViewMode("2d", true)
+    end)
+    mode3D:SetScript("OnClick", function()
+        applyViewMode("3d", true)
+    end)
+    applyViewMode(savedViewMode(), false)
+
+    local function updateHighDetail()
+        if viewer.SetHighDetail then
+            viewer:SetHighDetail(highDetailEnabled())
+        end
+    end
+    updateHighDetail()
+
+    local function updateMapStyle()
+        if viewer.SetMapStyle then
+            viewer:SetMapStyle(paintedMapEnabled() and "auto" or "satellite")
+        end
+    end
+    updateMapStyle()
+
+    -- OpenMap-style floating top-center active zone & level banner.
+    local zoneBanner = CreateFrame("Frame", "WorldTerrainZoneBanner", viewer)
+    zoneBanner:SetPoint("TOP", viewer, "TOP", 0, -8)
+    zoneBanner:SetSize(220, 22)
+    if zoneBanner.SetFrameLevel and viewer.GetFrameLevel then
+        zoneBanner:SetFrameLevel(viewer.overlayLevel or viewer:GetFrameLevel() + 14)
+    end
+    local zoneBannerBg = zoneBanner:CreateTexture(nil, "BACKGROUND")
+    zoneBannerBg:SetAllPoints()
+    zoneBannerBg:SetColorTexture(0.05, 0.04, 0.03, 0.68)
+    local zoneBannerText = zoneBanner:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    zoneBannerText:SetPoint("CENTER", zoneBanner, "CENTER", 0, 0)
+    zoneBannerText:SetShadowColor(0, 0, 0, 1)
+    zoneBannerText:SetShadowOffset(1, -1)
+    zoneBanner:Hide()
+
     local function updateObjects()
         if viewer.SetObjectsEnabled then
             local enabled = objectsEnabled()
             viewer:SetObjectsEnabled(enabled)
             objects:SetText(enabled and text.objectsOn or text.objectsOff)
+            setButtonActive(objects, enabled)
         end
     end
     if viewer.SetObjectsEnabled then
@@ -701,6 +1085,10 @@ local function installOnMap(map, buttonAnchor, canvas)
     else
         objects:Hide()
     end
+
+    local routeOverlay = addon.CreateRouteOverlay and addon.CreateRouteOverlay(viewer)
+    local zoneCard = addon.CreateZoneCard and addon.CreateZoneCard(viewer:GetAnnotationLayer(), viewer)
+
     local hideZoneLabels
     local pinLayer
     for _, region in ipairs(regions) do
@@ -712,20 +1100,102 @@ local function installOnMap(map, buttonAnchor, canvas)
         end
     end
     if addon.CreatePinLayer then
+        -- Avoid flooding capital cities with generic observed NPC speech bubbles by default;
+        -- users can still enable "Observed NPCs" in Layers while Questie City Services stay clean.
+        if type(WorldTerrainSettings) ~= "table" then
+            WorldTerrainSettings = {}
+        end
+        if type(WorldTerrainSettings.layers) ~= "table" then
+            WorldTerrainSettings.layers = {}
+        end
+        if WorldTerrainSettings.layers.npcs == nil then
+            WorldTerrainSettings.layers.npcs = false
+        end
         pinLayer = addon.CreatePinLayer(viewer, pinGridPosition, text)
         local drawLabels = viewer.OnViewChanged
         function viewer:OnViewChanged()
+            if routeOverlay then
+                routeOverlay:Draw()
+            end
             pinLayer:Draw()
             if drawLabels then
                 drawLabels(self)
             end
         end
+        local function isAllFactions()
+            return type(WorldTerrainSettings) == "table" and WorldTerrainSettings.showAllFactions == true
+        end
+        local function toggleAllFactions()
+            if type(WorldTerrainSettings) ~= "table" then
+                WorldTerrainSettings = {}
+            end
+            WorldTerrainSettings.showAllFactions = not isAllFactions()
+            addon.InvalidatePins()
+            if viewer.OnViewChanged then
+                viewer:OnViewChanged()
+            end
+        end
+        local function toggleHighDetail()
+            if type(WorldTerrainSettings) ~= "table" then
+                WorldTerrainSettings = {}
+            end
+            WorldTerrainSettings.highDetail = not highDetailEnabled()
+            updateHighDetail()
+        end
+        local function togglePaintedMap()
+            if type(WorldTerrainSettings) ~= "table" then
+                WorldTerrainSettings = {}
+            end
+            WorldTerrainSettings.paintedMap = not paintedMapEnabled()
+            updateMapStyle()
+        end
+        local function toggleWithRedraw(key)
+            addon.TogglePinLayer(key)
+            if key == "zoneCard" and zoneCard and not addon.IsPinLayerEnabled("zoneCard") then
+                zoneCard:Clear()
+            end
+            if viewer.OnViewChanged then
+                viewer:OnViewChanged()
+            end
+        end
         layers:SetScript("OnClick", function(self)
             MenuUtil.CreateContextMenu(self, function(_, menu)
-                for _, key in ipairs({ "quests", "npcs", "npcModels", "guides", "labels" }) do
+                if menu.CreateTitle then
+                    menu:CreateTitle(text.layerSections.adventure)
+                end
+                for _, key in ipairs({ "quests", "services", "npcs", "npcModels", "guides" }) do
                     if key ~= "npcModels" or pinLayer.hasNPCModels then
-                        menu:CreateCheckbox(text.filters[key], addon.IsPinLayerEnabled, addon.TogglePinLayer, key)
+                        menu:CreateCheckbox(text.filters[key], addon.IsPinLayerEnabled, toggleWithRedraw, key)
                     end
+                end
+                if addon.zoneData then
+                    if menu.CreateDivider then menu:CreateDivider() end
+                    if menu.CreateTitle then menu:CreateTitle(text.layerSections.world) end
+                    for _, key in ipairs({ "dungeons", "flights", "transports", "routes", "caves" }) do
+                        menu:CreateCheckbox(text.filters[key], addon.IsPinLayerEnabled, toggleWithRedraw, key)
+                    end
+                end
+                if menu.CreateDivider then menu:CreateDivider() end
+                if menu.CreateTitle then menu:CreateTitle(text.layerSections.map) end
+                if viewer.SetMapStyle then
+                    menu:CreateCheckbox(text.filters.paintedMap, paintedMapEnabled, togglePaintedMap)
+                end
+                if viewer.SetHighDetail then
+                    menu:CreateCheckbox(text.filters.highDetail, highDetailEnabled, toggleHighDetail)
+                end
+                if addon.cityViews and viewer.Redraw then
+                    menu:CreateCheckbox(text.filters.cityViews, addon.IsPinLayerEnabled, function(key)
+                        addon.TogglePinLayer(key)
+                        viewer:Redraw()
+                    end, "cityViews")
+                end
+                for _, key in ipairs({ "zoneLevels", "labels", "zoneCard" }) do
+                    if key ~= "zoneCard" or zoneCard then
+                        menu:CreateCheckbox(text.filters[key], addon.IsPinLayerEnabled, toggleWithRedraw, key)
+                    end
+                end
+                if addon.zoneData then
+                    menu:CreateCheckbox(text.filters.allFactions, isAllFactions, toggleAllFactions)
                 end
                 if #pinLayer.unknown > 0 then
                     menu:CreateDivider()
@@ -752,12 +1222,117 @@ local function installOnMap(map, buttonAnchor, canvas)
     emptyMessage:SetPoint("TOP", emptyTitle, "BOTTOM", 0, -10)
     emptyMessage:SetText(text.empty)
 
+    local function formatPointCoords(region, gridX, gridY, zoneMapID)
+        local ZoneInfo = addon.ZoneInfo
+        if ZoneInfo and zoneMapID and isNumber(region.continentID) and CreateVector2D then
+            local north, west = ZoneInfo.GridToWorld(region, gridX, gridY)
+            if north then
+                local zx, zy = onMap(zoneMapID, region.continentID, CreateVector2D(north, west))
+                if zx then
+                    return zx * 100, zy * 100
+                end
+            end
+        end
+        return gridX * 100, gridY * 100
+    end
+
+    local function updateTelemetry()
+        if not activeRegion or not overlay:IsShown() then
+            return
+        end
+        local ZoneInfo = addon.ZoneInfo
+        local parts = {}
+        if markedRegion and markedRegion == activeRegion and markedX and markedY then
+            local px, py = playerMapX, playerMapY
+            if not px then
+                px, py = markedX * 100, markedY * 100
+            end
+            parts[#parts + 1] = text.playerCoord:format(px, py)
+        end
+
+        local hoverZoneID, hoverZoneName
+        local gx, gy
+        if viewer.GetCursorMapPoint then
+            gx, gy = viewer:GetCursorMapPoint()
+        end
+        if gx and gy then
+            if ZoneInfo then
+                hoverZoneID, hoverZoneName = ZoneInfo.FindZoneAtPoint(activeRegion, gx, gy, pinGridPosition)
+            end
+            local cx, cy = formatPointCoords(activeRegion, gx, gy, hoverZoneID)
+            if hoverZoneName and hoverZoneName ~= "" then
+                parts[#parts + 1] = text.cursorZoneCoord:format(cx, cy, hoverZoneName)
+            else
+                parts[#parts + 1] = text.cursorCoord:format(cx, cy)
+            end
+        elseif ZoneInfo and viewer.GetViewCenter then
+            local vx, vy = viewer:GetViewCenter()
+            if vx and vy then
+                hoverZoneID, hoverZoneName = ZoneInfo.FindZoneAtPoint(activeRegion, vx, vy, pinGridPosition)
+            end
+        end
+
+        coordsText:SetText(table.concat(parts, "   |   "))
+
+        if hoverZoneID and ZoneInfo then
+            local info = mapInfo(hoverZoneID)
+            local label = (info and plain(info.name) and type(info.name) == "string" and info.name ~= "" and info.name)
+                or hoverZoneName
+            if label and label ~= "" then
+                local meta = ZoneInfo.GetZoneMeta(hoverZoneID)
+                local bannerLabel = label
+                local r, g, b = 1.00, 0.90, 0.62
+                if meta and not meta.city and meta.min and meta.max then
+                    local lstr, lr, lg, lb = ZoneInfo.FormatLevelRange(meta.min, meta.max, ZoneInfo.GetPlayerLevel())
+                    if lstr then
+                        local hex = ("|cff%02x%02x%02x"):format(math.floor(lr * 255 + 0.5), math.floor(lg * 255 + 0.5), math.floor(lb * 255 + 0.5))
+                        bannerLabel = label .. " " .. hex .. "(" .. lstr .. ")|r"
+                    end
+                end
+                zoneBannerText:SetText(bannerLabel)
+                zoneBannerText:SetTextColor(r, g, b)
+                zoneBanner:SetWidth(math.max(120, (zoneBannerText:GetStringWidth() or 120) + 24))
+                zoneBanner:Show()
+            else
+                zoneBanner:Hide()
+            end
+        else
+            zoneBanner:Hide()
+        end
+
+        if zoneCard then
+            local cardEnabled = not addon.IsPinLayerEnabled or addon.IsPinLayerEnabled("zoneCard")
+            if cardEnabled and hoverZoneID then
+                zoneCard:SetZone(activeRegion, hoverZoneID, pinGridPosition)
+            elseif not cardEnabled then
+                zoneCard:Clear()
+            end
+        end
+    end
+
     local function updateMarker()
         local region, x, y = playerPosition(regions)
-        if region ~= markedRegion or x ~= markedX or y ~= markedY then
-            markedRegion, markedX, markedY = region, x, y
+        local facing = GetPlayerFacing and GetPlayerFacing()
+        if not isNumber(facing) then
+            facing = nil
+        end
+        playerMapX, playerMapY = nil, nil
+        if not combatLocked() and C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition then
+            local pMap = C_Map.GetBestMapForUnit("player")
+            if isNumber(pMap) then
+                local pos = C_Map.GetPlayerMapPosition(pMap, "player")
+                if plain(pos) and pos and pos.GetXY then
+                    local px, py = pos:GetXY()
+                    if isNumber(px) and isNumber(py) then
+                        playerMapX, playerMapY = px * 100, py * 100
+                    end
+                end
+            end
+        end
+        if region ~= markedRegion or x ~= markedX or y ~= markedY or facing ~= markedFacing then
+            markedRegion, markedX, markedY, markedFacing = region, x, y, facing
             if region and region == activeRegion then
-                viewer:SetMarker(x, y)
+                viewer:SetMarker(x, y, facing)
             else
                 viewer:SetMarker()
             end
@@ -774,14 +1349,21 @@ local function installOnMap(map, buttonAnchor, canvas)
         status:Hide()
         footer:SetHeight(28)
         viewer:SetTerrain(region.key, x, y, span)
+        if routeOverlay then
+            routeOverlay:SetRegion(region)
+        end
+        if zoneCard then
+            zoneCard:SetRegion(region)
+        end
         if pinLayer then
             pinLayer:SetRegion(region, lastMapID)
         end
         if markedRegion == region then
-            viewer:SetMarker(markedX, markedY)
+            viewer:SetMarker(markedX, markedY, markedFacing)
         else
             viewer:SetMarker()
         end
+        updateTelemetry()
     end
 
     local function openSelectedMap(mapID, opening)
@@ -811,8 +1393,15 @@ local function installOnMap(map, buttonAnchor, canvas)
     local function show2D(transfer)
         overlay:Hide()
         toggle:SetText("3D")
-        markedRegion, markedX, markedY = nil, nil, nil
+        markedRegion, markedX, markedY, markedFacing = nil, nil, nil, nil
         viewer:SetMarker()
+        if routeOverlay then
+            routeOverlay:Clear()
+        end
+        if zoneCard then
+            zoneCard:Clear()
+        end
+        zoneBanner:Hide()
         if pinLayer then
             pinLayer:Clear()
         end
@@ -826,15 +1415,32 @@ local function installOnMap(map, buttonAnchor, canvas)
         end
     end
 
+    local function ensureDefaultLayers()
+        if type(WorldTerrainSettings) ~= "table" then
+            WorldTerrainSettings = {}
+        end
+        if type(WorldTerrainSettings.layers) ~= "table" then
+            WorldTerrainSettings.layers = {}
+        end
+        if WorldTerrainSettings.layers.npcs == nil then
+            WorldTerrainSettings.layers.npcs = false
+        end
+    end
+
     toggle:SetScript("OnClick", function()
         if overlay:IsShown() then
             show2D(true)
         else
+            ensureDefaultLayers()
+            applyViewMode(savedViewMode(), false)
+            updateHighDetail()
+            updateMapStyle()
             updateObjects()
             openSelectedMap(map:GetMapID(), true)
             overlay:Show()
             toggle:SetText("2D")
             updateMarker()
+            updateTelemetry()
         end
         if GameTooltip:IsOwned(toggle) then
             GameTooltip:SetText(overlay:IsShown() and text.hide or text.show)
@@ -885,6 +1491,11 @@ local function installOnMap(map, buttonAnchor, canvas)
         if refreshElapsed >= PLAYER_REFRESH_SECONDS then
             refreshElapsed = 0
             updateMarker()
+        end
+        hoverElapsed = hoverElapsed + elapsed
+        if hoverElapsed >= 0.12 then
+            hoverElapsed = 0
+            updateTelemetry()
         end
     end)
     overlay:SetScript("OnSizeChanged", function(_, width)

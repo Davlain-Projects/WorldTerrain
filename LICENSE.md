@@ -8,6 +8,8 @@ Copyright in original WorldTerrain material belongs to its respective authors. T
 
 Component-specific terms and upstream licenses govern the material they cover. The Efficient Games atlas observations use Creative Commons Attribution 4.0 International. Retain their source, attribution, and modification notice. [Atlas notice](WorldTerrain/ATLAS_NOTICE.txt)
 
+Zone metadata tables in `WorldTerrain/ZoneData.lua` (level ranges, dungeon and raid entrances, flight network, transport routes, and cave entrances) incorporate data from [OpenMap](https://github.com/openmap-world/openmap) under the MIT License; no third-party or Blizzard-derived textures from OpenMap are included. Retain its attribution and MIT notice. [Zone data notice](WorldTerrain/ZONE_DATA_NOTICE.txt)
+
 World of Warcraft and its game assets belong to their respective rights holders. WorldTerrain's contribution terms cover original project material. Consult the applicable rights holders for permissions relating to material from the game client.
 
 ## Contributions

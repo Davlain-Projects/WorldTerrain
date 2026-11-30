@@ -141,10 +141,26 @@ local function readFrame(frame, allowed, emit, getNPC)
     if type(label) ~= "string" or label == "" then return end
 
     local kind, id = "quest"
+    local description = quest and quest.name
     if frame.isManualIcon then
+        if frame.manualType == "Flight Master"
+            and addon.IsPinLayerEnabled and addon.IsPinLayerEnabled("flights") then
+            return
+        end
         kind = "npc"
         local npc = data.npcData
-        if type(npc) == "table" and knownSpawn(npc.spawns, frame) then id = data.Id end
+        if type(npc) == "table" then
+            if knownSpawn(npc.spawns, frame) then id = data.Id end
+            if type(npc.subName) == "string" and npc.subName ~= "" then
+                description = "<" .. npc.subName .. ">"
+            end
+        end
+        if not description and type(data.ManualTooltipData) == "table"
+            and type(data.ManualTooltipData.Title) == "string" and data.ManualTooltipData.Title ~= "" then
+            description = data.ManualTooltipData.Title
+        elseif not description and type(frame.manualType) == "string" and frame.manualType ~= "" then
+            description = frame.manualType
+        end
     else
         if data.Type == "available" then kind = "start" end
         if data.Type == "complete" then kind = "end" end
@@ -156,7 +172,7 @@ local function readFrame(frame, allowed, emit, getNPC)
     emit({
         mapID = frame.UiMapID, x = frame.x / 100, y = frame.y / 100, kind = kind,
         questID = not frame.isManualIcon and data.Id or nil, npcID = id, modelNPC = id ~= nil,
-        label = label, description = quest and quest.name, source = "Questie", atlas = atlas,
+        label = label, description = description, source = "Questie", atlas = atlas,
         texture = texture or (Questie.usedIcons and Questie.usedIcons[data.Icon]),
     })
 end
@@ -208,6 +224,171 @@ local function readNamedFrames(map, read)
         for _, category in pairs(map.manualFrames) do
             if type(category) == "table" then
                 for id, notes in pairs(category) do collect(id, notes, true) end
+            end
+        end
+    end
+end
+
+local SERVICE_SPAN = 5.5
+local SERVICE_CHUNK_SIZE = 120
+local SERVICE_ICONS = {
+    Banker = [[Interface\Minimap\Tracking\Banker]],
+    Auctioneer = [[Interface\Minimap\Tracking\Auctioneer]],
+    Innkeeper = [[Interface\Minimap\Tracking\Innkeeper]],
+    Repair = [[Interface\Minimap\Tracking\Repair]],
+    ["Class Trainer"] = [[Interface\Minimap\Tracking\Class]],
+    ["Portal Trainer"] = [[Interface\Minimap\Tracking\Class]],
+    ["Stable Master"] = [[Interface\Minimap\Tracking\StableMaster]],
+    Mailbox = [[Interface\Minimap\Tracking\Mailbox]],
+    Transmogrifier = [[Interface\Minimap\Tracking\Transmogrifier]],
+    Barber = [[Interface\Minimap\Tracking\Barbershop]],
+}
+local SERVICE_TYPES = { "Banker", "Auctioneer", "Innkeeper", "Repair", "Transmogrifier", "Barber" }
+
+local serviceIndex = {
+    state = "idle", -- "idle" | "building" | "ready"
+    byMap = {},
+}
+
+local function queryNPCField(db, getNPC, npcID, field)
+    if db and type(db.QueryNPCSingle) == "function" then
+        local ok, val = pcall(db.QueryNPCSingle, npcID, field)
+        if ok then return val end
+    end
+    local npc = getNPC(npcID)
+    return type(npc) == "table" and npc[field] or nil
+end
+
+local function startServiceIndex(getNPC)
+    if serviceIndex.state ~= "idle" then return end
+    local townsfolk = importModule("Townsfolk")
+    local zoneDB = importModule("ZoneDB")
+    local db = importModule("QuestieDB")
+    if not townsfolk or type(townsfolk.townsfolk) ~= "table"
+        or not zoneDB or type(zoneDB.GetUiMapIdByAreaId) ~= "function" then
+        return
+    end
+    local isFriendly = db and type(db.IsFriendlyToPlayer) == "function" and db.IsFriendlyToPlayer or nil
+    local queue = {}
+    local seenIDs = {}
+    local function enqueueList(serviceType, idList, maxPerMap)
+        if type(idList) ~= "table" then return end
+        for _, npcID in ipairs(idList) do
+            if positiveID(npcID) and not seenIDs[npcID] then
+                seenIDs[npcID] = true
+                queue[#queue + 1] = { id = npcID, kind = serviceType, cap = maxPerMap }
+            end
+        end
+    end
+
+    for _, serviceType in ipairs(SERVICE_TYPES) do
+        enqueueList(serviceType, townsfolk.townsfolk[serviceType], serviceType == "Repair" and 8 or 12)
+    end
+    if type(UnitClass) == "function" and type(townsfolk.classSpecificTownsfolk) == "table" then
+        local _, classToken = UnitClass("player")
+        local classMap = classToken and townsfolk.classSpecificTownsfolk[classToken]
+        if type(classMap) == "table" then
+            for _, serviceType in ipairs({ "Class Trainer", "Portal Trainer", "Stable Master" }) do
+                enqueueList(serviceType, classMap[serviceType], 8)
+            end
+        end
+    end
+
+    if #queue == 0 then
+        serviceIndex.state = "ready"
+        return
+    end
+
+    serviceIndex.state = "building"
+    local byMap = {}
+    local countsByMapType = {}
+    local cellsByMapType = {}
+    local cursor = 1
+
+    local function processChunk()
+        local limit = math.min(#queue, cursor + SERVICE_CHUNK_SIZE - 1)
+        for idx = cursor, limit do
+            local item = queue[idx]
+            local npcID, serviceType = item.id, item.kind
+            local friendly = queryNPCField(db, getNPC, npcID, "friendlyToFaction")
+            if not isFriendly or not friendly or isFriendly(friendly) then
+                local spawns = queryNPCField(db, getNPC, npcID, "spawns")
+                if type(spawns) == "table" then
+                    local name, subName
+                    for areaID, coords in pairs(spawns) do
+                        local ok, uiMapID = pcall(zoneDB.GetUiMapIdByAreaId, zoneDB, areaID)
+                        if ok and uiMapID and type(coords) == "table" then
+                            local pt = coords[1]
+                            if type(pt) == "table" and percent(pt[1]) and percent(pt[2]) then
+                                local typeKey = uiMapID .. ":" .. serviceType
+                                local count = countsByMapType[typeKey] or 0
+                                local cellKey = typeKey .. ":" .. math.floor(pt[1] * 0.5) .. ":" .. math.floor(pt[2] * 0.5)
+                                if count < item.cap and not cellsByMapType[cellKey] then
+                                    cellsByMapType[cellKey] = true
+                                    countsByMapType[typeKey] = count + 1
+                                    if name == nil then
+                                        name = queryNPCField(db, getNPC, npcID, "name") or serviceType
+                                        subName = queryNPCField(db, getNPC, npcID, "subName") or ""
+                                    end
+                                    local desc = (type(subName) == "string" and subName ~= "")
+                                        and ("<" .. subName .. ">") or serviceType
+                                    local list = byMap[uiMapID]
+                                    if not list then
+                                        list = {}
+                                        byMap[uiMapID] = list
+                                    end
+                                    list[#list + 1] = {
+                                        mapID = uiMapID, x = pt[1] / 100, y = pt[2] / 100,
+                                        kind = "service", npcID = npcID, modelNPC = true,
+                                        label = name, description = desc,
+                                        source = "Questie", texture = SERVICE_ICONS[serviceType],
+                                        maxSpan = SERVICE_SPAN, priority = 8,
+                                    }
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        cursor = limit + 1
+        if cursor <= #queue then
+            if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+                C_Timer.After(0, processChunk)
+            else
+                processChunk()
+            end
+        else
+            serviceIndex.byMap = byMap
+            serviceIndex.state = "ready"
+            if addon.InvalidatePins then
+                addon.InvalidatePins()
+            end
+        end
+    end
+
+    if type(C_Timer) == "table" and type(C_Timer.After) == "function" and #queue > SERVICE_CHUNK_SIZE then
+        C_Timer.After(0, processChunk)
+    else
+        processChunk()
+    end
+end
+
+local function emitTownsfolkServices(context, allowed, emit, getNPC)
+    if not addon.IsPinLayerEnabled or not addon.IsPinLayerEnabled("services") then return end
+    if type(context.span) ~= "number" or context.span > SERVICE_SPAN then return end
+    if serviceIndex.state == "idle" then
+        startServiceIndex(getNPC)
+    end
+    if serviceIndex.state ~= "ready" then return end
+    local emitted = 0
+    for mapID in pairs(allowed) do
+        local list = serviceIndex.byMap[mapID]
+        if list then
+            for _, svc in ipairs(list) do
+                emit(svc)
+                emitted = emitted + 1
+                if emitted >= 60 then return end
             end
         end
     end
@@ -269,6 +450,7 @@ addon.RegisterPinProvider("Questie", function(context, emit)
         local map = importModule("QuestieMap")
         if map then readNamedFrames(map, read) end
     end
+    emitTownsfolkServices(context, allowed, emit, getNPC)
 end)
 
 local events = CreateFrame("Frame")

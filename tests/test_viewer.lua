@@ -147,6 +147,8 @@ local ns = {
 assert(loadfile("WorldTerrain/SceneObjects.lua"))("WorldTerrain", ns)
 assert(loadfile("WorldTerrain/Viewer.lua"))("WorldTerrain", ns)
 local viewer = ns.CreateViewer(CreateFrame("Frame"))
+assert(viewer.overlayLevel > viewer:GetFrameLevel() + 12288 / 64,
+    "map panels must stay above every frame that can hold faces")
 local centerX, centerY = 14.5 / 64, 21.5 / 64
 
 local function update()
@@ -365,6 +367,7 @@ assert(viewer:ProjectMapPoint(centerX, centerY), "scenery occlusion incorrectly 
 viewer:Rotate(0, -math.rad(28))
 update()
 
+local SCENERY = "Interface\\AddOns\\WorldTerrain\\SceneryMaterials\\"
 ns.sceneryMaterials = { [56789] = 1, [56791] = 1, [56792] = 2, [56793] = 2 }
 for _, fixture in ipairs({
     { 56789, "Interface\\AddOns\\WorldTerrain\\SceneryMaterials\\56789" },
@@ -385,7 +388,23 @@ for _, fixture in ipairs({
     assert(bound and bound.textureAsset == fixture[2] and bound.filter == "TRILINEAR"
         and bound.blendMode == "DISABLE", "scenery asset fallback changed precedence, filter or opacity")
 end
+-- A texture shared by walls and cutouts has a separate copy without alpha.
 house.textureIDs[1] = 56789
+ns.sceneryOpaque = { [56789] = "o" }
+local function boundHouseAsset(mode)
+    house.blendModes = { mode }
+    viewer:Rotate(0.02, 0)
+    update()
+    for _, texture in ipairs(terrainTextures()) do
+        if texture.file == 56789 or texture.textureAsset == SCENERY .. "56789o" then
+            return texture.textureAsset
+        end
+    end
+end
+assert(boundHouseAsset("DISABLE") == SCENERY .. "56789o", "opaque walls must use the copy without alpha")
+assert(boundHouseAsset("ALPHAKEY") == SCENERY .. "56789", "cutouts must keep their original alpha")
+assert(boundHouseAsset("DISABLE") == SCENERY .. "56789o", "switching back to opaque must rebind the texture")
+ns.sceneryOpaque = nil
 ns.sceneryMaterials = nil
 
 house.blendModes = { "ALPHAKEY" }
@@ -430,6 +449,33 @@ for _, texture in ipairs(terrainTextures()) do
 end
 viewer:SetObjectsEnabled(true)
 update()
+
+-- The clean image shows the seabed, so it must not replace visible water.
+local function cleanFaces(region, water)
+    ns.terrain[region] = {
+        tiles = ns.terrain.scenery.tiles,
+        textures = ns.terrain.scenery.textures,
+        groundTextures = ns.terrain.scenery.groundTextures,
+        water = water,
+    }
+    ns.objectTiles[region] = ns.objectTiles.scenery
+    assert(viewer:SetTerrain(region, centerX, centerY, 1))
+    update()
+    local count = 0
+    for _, texture in ipairs(terrainTextures()) do
+        if texture.file == 23457 and (texture.gradientAlpha or texture.color[4] > 0) then
+            count = count + 1
+        end
+    end
+    return count
+end
+local dryGround = cleanFaces("dry", nil)
+assert(dryGround > 0, "a dry house lost its clean ground")
+assert(cleanFaces("flooded", { [tileKey] = string.rep("\255", 512) }) == 0,
+    "clean ground replaced visible water around a dock")
+local shore = cleanFaces("shore", { [tileKey] = string.rep("\255\255\255\255\0\0\0\0", 64) })
+assert(shore > 0 and shore < dryGround, "only the dry side of the shore should use clean ground")
+assert(cleanFaces("badWater", { [tileKey] = "\255" }) == dryGround, "invalid water data changed the map")
 
 ns.terrain.noCleanTexture = {
     tiles = ns.terrain.scenery.tiles,
@@ -661,4 +707,209 @@ local _, fractionalY = precisionViewer:ProjectMapPoint(14.75 / 64, centerY)
 local fractionalExpected = 265 + 0.25 * math.cos(math.rad(62)) * expectedScale / (1600 / 3)
 assert(fractionalY and math.abs(fractionalY - fractionalExpected) < 1e-5,
     "fractional heights must stay in the same physical coordinates as map points")
+
+-- Switching views must keep the same place in the middle of the window.
+do
+    local slope = ns.CreateViewer(CreateFrame("Frame"))
+    local function redraw() slope.scripts.OnUpdate(slope, 1 / 20) end
+    local function pan(button, dx, dy)
+        mouseX, mouseY, mouseButton = 440, 265, button
+        slope.scripts.OnMouseDown(slope, button)
+        mouseX, mouseY = 440 + dx, 265 + dy
+        slope.scripts.OnUpdate(slope, 1 / 20)
+        mouseButton = nil
+        slope.scripts.OnMouseUp(slope, button)
+        redraw()
+    end
+    assert(slope:SetTerrain("sharedSlope", 14.4 / 64, 21.5 / 64, 0.3))
+    slope:Rotate(0, math.rad(-30))
+    redraw()
+
+    slope:SetViewMode("2d")
+    redraw()
+    pan("LeftButton", -900, 0)
+    local x, y = slope:GetViewCenter()
+    slope:SetViewMode("3d")
+    redraw()
+    local screenX, screenY = slope:ProjectMapPoint(x, y)
+    assert(screenX and math.abs(screenX - 440) < 0.5 and math.abs(screenY - 265) < 0.5,
+        "the place centered in 2D must stay centered in 3D")
+
+    pan("RightButton", 700, 0)
+    local pickedX, pickedY = slope:PickMapPoint(440, 265)
+    assert(pickedX, "the tilted view must show terrain in its center")
+    slope:SetViewMode("2d")
+    redraw()
+    x, y = slope:GetViewCenter()
+    assert(math.abs(x - pickedX) < 1e-5 and math.abs(y - pickedY) < 1e-5,
+        "the place centered in 3D must stay centered in 2D")
+    slope:SetViewMode("3d")
+    redraw()
+    local backX, backY = slope:PickMapPoint(440, 265)
+    assert(math.abs(backX - pickedX) < 1e-5 and math.abs(backY - pickedY) < 1e-5,
+        "returning to 3D without moving must restore the same view")
+end
+
+-- Rendered city images follow the real camera and stay below pins.
+do
+    local savedCreate, layer = CreateFrame
+    local savedClear = methods.ClearAllPoints
+    function methods:ClearAllPoints() end
+    function methods:AddMaskTexture(mask) self.cityMask = mask end
+    local savedShown = methods.SetShown
+    function methods:SetShown(shown) if shown then self:Show() else self:Hide() end end
+    function methods:CreateMaskTexture()
+        layer = { holder = self.parent }
+        return setmetatable({}, { __index = function() return function() return true end end })
+    end
+    ns.cityViews = { { name = "fixture", region = "sharedSlope", x = 14.9, y = 21.5, height = -20,
+        width = 780, tall = 450, radius = 325, pitch = 35, columns = 1, rows = 1, directions = 16 } }
+    assert(loadfile("WorldTerrain/CityViews.lua"))("WorldTerrain", ns)
+    local cityViewer = ns.CreateViewer(CreateFrame("Frame"))
+    local function redraw() cityViewer.scripts.OnUpdate(cityViewer, 1 / 20) end
+    assert(cityViewer:SetTerrain("sharedSlope", 15 / 64, 21.5 / 64, 1))
+    cityViewer:Rotate(0.5, 0)
+    redraw()
+    local yaw, pitch = cityViewer:GetCameraOrientation()
+    assert(math.abs(yaw - math.pi / 8) < 1e-6 and math.abs(pitch - math.rad(35)) < 1e-6,
+        "a still camera near a city must use the nearest rendered direction")
+    assert(layer and layer.holder.level > 12288 / 64 and layer.holder.level < cityViewer.overlayLevel - 10,
+        "city images must be above every face and below the HUD")
+
+    mouseX, mouseY, mouseButton = 440, 265, "LeftButton"
+    cityViewer.scripts.OnMouseDown(cityViewer, "LeftButton")
+    mouseX = 470
+    cityViewer.scripts.OnUpdate(cityViewer, 1 / 20)
+    local turning = cityViewer:GetCameraOrientation()
+    assert(math.abs(turning) < 1e-6, "dragging must go to the nearest rendered direction")
+    mouseButton = nil
+    cityViewer.scripts.OnMouseUp(cityViewer, "LeftButton")
+    redraw()
+    local released = cityViewer:GetCameraOrientation()
+    assert(math.abs(released) < 1e-6, "releasing must keep the rendered direction")
+    cityViewer:SetViewMode("2d")
+    redraw()
+    assert(select(2, cityViewer:GetCameraOrientation()) == math.pi / 2, "city images must not affect the 2D view")
+    ns.cityViews, ns.SnapCityView, ns.DrawCityView, ns.HideCityView, ns.ReleaseCityView = nil, nil, nil, nil, nil
+    methods.CreateMaskTexture, methods.AddMaskTexture, methods.ClearAllPoints = nil, nil, savedClear
+    methods.SetShown = savedShown
+    CreateFrame = savedCreate
+end
+
+-- 2D / 3D autonomous camera mode, AlignNorth, PickMapPoint, and ProjectWorldPoint
+assert(viewer:SetTerrain("sharedSlope", 15 / 64, centerY, 0.65))
+viewer:Rotate(0.4, -0.25)
+update()
+local yaw3D, pitch3D = viewer:GetCameraOrientation()
+assert(viewer:GetViewMode() == "3d" and math.abs(yaw3D - 0.4) < 1e-5)
+
+local modeNotified
+viewer.OnViewModeChanged = function(_, m) modeNotified = m end
+assert(viewer:SetViewMode("2d") == "2d" and modeNotified == "2d")
+update()
+local yaw2D, pitch2D = viewer:GetCameraOrientation()
+assert(yaw2D == 0 and math.abs(pitch2D - math.pi / 2) < 1e-5, "2D mode must lock top-down north camera")
+
+-- Left-drag in 2D mode must pan instead of orbiting
+local cxBefore, cyBefore = viewer:GetViewCenter()
+mouseX, mouseY, mouseButton = 440, 265, "LeftButton"
+viewer.scripts.OnMouseDown(viewer, "LeftButton")
+mouseX, mouseY = 500, 310
+viewer.scripts.OnUpdate(viewer, 1 / 20)
+mouseButton = nil
+viewer.scripts.OnMouseUp(viewer, "LeftButton")
+update()
+local yawAfter2D, pitchAfter2D = viewer:GetCameraOrientation()
+local cxAfter, cyAfter = viewer:GetViewCenter()
+assert(yawAfter2D == 0 and math.abs(pitchAfter2D - math.pi / 2) < 1e-5, "left-drag in 2D must not rotate camera")
+assert(cxAfter ~= cxBefore or cyAfter ~= cyBefore, "left-drag in 2D must pan the map")
+
+-- Returning to 3D restores the saved tilt/yaw and AlignNorth resets yaw only
+assert(viewer:SetViewMode("3d") == "3d")
+update()
+local restoredYaw, restoredPitch = viewer:GetCameraOrientation()
+assert(math.abs(restoredYaw - 0.4) < 1e-5 and math.abs(restoredPitch - pitch3D) < 1e-5,
+    "switching back to 3D must restore saved orientation")
+viewer:AlignNorth()
+update()
+local northYaw, northPitch = viewer:GetCameraOrientation()
+assert(northYaw == 0 and math.abs(northPitch - pitch3D) < 1e-5, "AlignNorth must zero yaw while keeping pitch")
+
+-- PickMapPoint maps center screen coordinates back to the camera center
+local pickX, pickY = viewer:PickMapPoint(440, 265)
+local curCX, curCY = viewer:GetViewCenter()
+assert(pickX and math.abs(pickX - curCX) < 0.01 and math.abs(pickY - curCY) < 0.01,
+    "PickMapPoint at screen center should match view center")
+
+-- ProjectWorldPoint projects off-terrain water coordinates while ProjectMapPoint rejects them
+assert(viewer:SetTerrain("sharedSlope", 14.1 / 64, centerY, 2))
+update()
+local offX, offY = viewer:ProjectWorldPoint(13.5 / 64, centerY, 0)
+assert(offX and offY, "ProjectWorldPoint should project off-terrain sea points")
+assert(not viewer:ProjectMapPoint(13.5 / 64, centerY, true), "ProjectMapPoint must still require terrain")
+
+-- Updating player facing does not trigger a terrain redraw
+viewer:SetMarker(14.5 / 64, centerY, 0.5)
+local beforeFacingRedraws = redraws
+viewer:SetMarker(14.5 / 64, centerY, 1.2)
+assert(redraws == beforeFacingRedraws, "updating player facing must not trigger a terrain redraw")
+
+-- High-detail mode toggle, redraw scheduling, and 3D vs 2D lighting balance
+assert(viewer:IsHighDetail() == false, "raw viewer defaults to baseline detail")
+local beforeHighRedraws = redraws
+viewer:SetHighDetail(true)
+assert(viewer:IsHighDetail() == true)
+update()
+assert(redraws > beforeHighRedraws, "enabling highDetail must schedule a terrain redraw")
+-- Only a still, high-detail 3D view may use the larger scenery budget.
+do
+    local append, budget, dragging = ns.AppendScenery
+    ns.AppendScenery = function(_, _, _, _, _, _, _, isDragging, limit)
+        dragging, budget = isDragging, limit
+        return 0
+    end
+    local down = IsMouseButtonDown
+    viewer:SetHighDetail(false)
+    update()
+    assert(budget and budget <= 2400 and not dragging, "standard detail must keep its scenery budget")
+    viewer:SetHighDetail(true)
+    update()
+    assert(budget > 4600 and budget <= 8500 and not dragging, "a still 3D view must have room for a city")
+    IsMouseButtonDown = function() return true end
+    viewer.scripts.OnMouseDown(viewer, "LeftButton")
+    viewer:SetHighDetail(false)
+    viewer:SetHighDetail(true)
+    viewer.scripts.OnUpdate(viewer, 1)
+    assert(dragging and budget <= 2600, "dragging must keep the light scenery budget")
+    IsMouseButtonDown = function() return false end
+    viewer.scripts.OnMouseUp(viewer, "LeftButton")
+    IsMouseButtonDown = down
+    update()
+    assert(not dragging and budget > 4600, "releasing the map must restore the detailed city")
+    ns.AppendScenery = append
+end
+viewer:SetViewMode("2d")
+update()
+viewer:SetViewMode("3d")
+viewer:SetHighDetail(false)
+assert(viewer:IsHighDetail() == false)
+update()
+
+-- Orthographic 2D mode integration: switching to 2D hides 3D faces, preserves ProjectMapPoint for pins, pans/zooms smoothly, and returns to 3D cleanly
+function methods:ClearAllPoints() end
+assert(loadfile("WorldTerrain/PaintedMap.lua"))("WorldTerrain", ns)
+assert(viewer:SetTerrain("scenery", centerX, centerY, 2))
+viewer:SetMapStyle("auto")
+viewer:SetViewMode("2d")
+update()
+local p2x, p2y = viewer:ProjectMapPoint(centerX, centerY)
+assert(p2x and p2y, "ProjectMapPoint must still project pins in orthographic 2D mode when 3D faces are hidden")
+local bLeft, bTop, bRight, bBottom = viewer:GetVisibleTerrainBounds()
+assert(bLeft and bRight > bLeft and bBottom > bTop, "GetVisibleTerrainBounds must remain valid in orthographic 2D mode")
+viewer:Zoom(1.4)
+update()
+viewer:SetViewMode("3d")
+update()
+assert(viewer:ProjectMapPoint(centerX, centerY), "switching back from orthographic 2D to 3D must restore 3D projection")
+
 print("Renderer checks passed")

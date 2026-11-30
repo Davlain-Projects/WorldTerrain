@@ -8,7 +8,19 @@ local PROP_SPAN = 3
 local NEAR_MODEL_SPAN = 2
 local NEAR_MODEL_OFFSET = 4294967296
 local MAX_NEAR_OBJECTS = 4
+-- Buildings that cover more ground for each face show more of a city.
+-- Yards of radius, divided by the square root of the face count.
+local BASE_VALUE = 4
+local MAX_VALUE = 3
+-- Keep some trees and props even when a city could use every face.
+local PROP_SHARE = 0.1
 local DEFAULT_COLOR = 0x9A8C73
+-- Trees with giant, flat crowns. From above they look like solid blocks and
+-- cover towns and most of some zones, such as Moonglade.
+local GIANT_CROWNS = {
+    [201902] = true, [201915] = true, [201936] = true, [201938] = true,
+    [202050] = true, [202271] = true, [202858] = true, [7549686] = true,
+}
 local TO_RADIANS = math.pi / 18000
 local min, max, floor, abs = math.min, math.max, math.floor, math.abs
 local cos, sin, sqrt = math.cos, math.sin, math.sqrt
@@ -50,8 +62,11 @@ local function keepCandidate(scene, limit, score, id, bytes, offset, x, y, heigh
     candidates[index] = candidate
 end
 
-local function scanPlacements(scene, camera, left, top, right, bottom, tiles, limit, project)
-    local drawProps = camera.span <= PROP_SPAN
+local function scanPlacements(scene, camera, left, top, right, bottom, tiles, limit, project, highDetail)
+    local propSpan = highDetail and 5.5 or PROP_SPAN
+    local drawProps = camera.span <= propSpan
+    local minBuildingRadius = highDetail and 4 or 6
+    local minPropRadius = highDetail and 6 or 9
     local overhang = min(3, 1 + floor((ns.objectMaxRadius or 0) / TILE_YARDS))
     local size = camera.scale / TILE_YARDS
     local relevanceLimit = min(camera.halfWidth, camera.halfHeight) * 0.24
@@ -70,11 +85,11 @@ local function scanPlacements(scene, camera, left, top, right, bottom, tiles, li
                     if model and not isBuilding and not drawTileProps and ns.objectBuildingsFirst then
                         break
                     end
-                    if model and (isBuilding or drawTileProps) then
+                    if model and (isBuilding or drawTileProps) and not GIANT_CROWNS[id] then
                         local scaleLow, scaleHigh = byte(bytes, offset + 16, offset + 17)
                         local scale = (scaleLow + 256 * scaleHigh) / 1024
                         local radius = model.radius * scale * size
-                        if radius >= (isBuilding and 6 or 9) then
+                        if radius >= (isBuilding and minBuildingRadius or minPropRadius) then
                             local xLow, xHigh, yLow, yHigh, heightLow, heightHigh =
                                 byte(bytes, offset + 4, offset + 9)
                             local x = column + (xLow + 256 * xHigh) / (32 * TILE_YARDS)
@@ -88,6 +103,10 @@ local function scanPlacements(scene, camera, left, top, right, bottom, tiles, li
                                 -- of distant meshes with oversized bounds.
                                 local score = min(radius, relevanceLimit) * (isBuilding and 2 or 1)
                                     / (1 + 5 * distance)
+                                if highDetail and isBuilding and (model.faceCount or 0) > 0 then
+                                    local value = model.radius * scale / (BASE_VALUE * sqrt(model.faceCount))
+                                    score = score * max(1, min(MAX_VALUE, value))
+                                end
                                 keepCandidate(scene, limit, score, id, bytes, offset, x, y, height, scale)
                             end
                         end
@@ -98,14 +117,18 @@ local function scanPlacements(scene, camera, left, top, right, bottom, tiles, li
     end
 end
 
-local function planNearModels(candidates, camera, budget)
+local function planNearModels(candidates, camera, budget, highDetail, propReserve)
     local models = ns.objectModels
     local pixelScale = camera.scale / TILE_YARDS
+    local wmoMin = highDetail and 28 or 48
+    local propMin = highDetail and 20 or 32
+    local maxNear = highDetail and 24 or MAX_NEAR_OBJECTS
+    local reserveShare = highDetail and 0.60 or 0.4
     local hasUpgrade
     for _, candidate in ipairs(candidates) do
         local base = models[candidate.id]
         local near = models[candidate.id + NEAR_MODEL_OFFSET]
-        local minimumRadius = base.kind == "wmo" and 48 or 32
+        local minimumRadius = base.kind == "wmo" and wmoMin or propMin
         if near and near.faceCount and base.faceCount and near.kind == base.kind
             and near.faceCount > base.faceCount
             and base.radius * candidate.scale * pixelScale >= minimumRadius then
@@ -116,34 +139,79 @@ local function planNearModels(candidates, camera, budget)
     if not hasUpgrade then return end
 
     -- Reserve every baseline object before spending triangles on detail.
-    -- In a crowded view leave the existing baseline draw order in charge.
-    local available = budget
+    -- High detail reserves the buildings that fit, then shares what is left
+    -- with props. Otherwise leave the baseline draw order in charge.
+    local available, props = budget - propReserve, 0
     for _, candidate in ipairs(candidates) do
         local faces = models[candidate.id].faceCount
         if not faces then
             local model = ns.GetObjectModel(candidate.id)
             faces = model and #model.faces / 3 or 0
         end
-        available = available - faces
-        if available <= 0 then return end
+        candidate.reserved = true
+        if not highDetail then
+            available = available - faces
+            if available <= 0 then return end
+        elseif models[candidate.id].kind ~= "wmo" then
+            props = props + faces
+        elseif faces <= available then
+            available = available - faces
+        else
+            candidate.reserved = false
+        end
     end
-    available = min(available, floor(budget * 0.4))
+    local spare = available + propReserve
+    -- Upgrading one prop must not push another out of the view.
+    local propRoom = highDetail and spare - props or math.huge
+    if highDetail then
+        available = max(min(spare - props, floor(budget * reserveShare)), floor(available * reserveShare))
+    else
+        available = min(available, floor(budget * reserveShare))
+    end
+    if available <= 0 then return end
     local upgrades = 0
     for _, candidate in ipairs(candidates) do
         local base = models[candidate.id]
         local nearID = candidate.id + NEAR_MODEL_OFFSET
         local near = models[nearID]
-        local minimumRadius = base.kind == "wmo" and 48 or 32
+        local minimumRadius = base.kind == "wmo" and wmoMin or propMin
         if near and near.faceCount and base.faceCount and near.kind == base.kind
+            and candidate.reserved
             and base.radius * candidate.scale * pixelScale >= minimumRadius then
             local extra = near.faceCount - base.faceCount
-            if extra > 0 and extra <= available then
+            if extra > 0 and extra <= available and (base.kind == "wmo" or extra <= propRoom) then
+                propRoom = propRoom - extra
                 candidate.nearID, candidate.nearFaces = nearID, near.faceCount
                 upgrades, available = upgrades + 1, available - extra
-                if upgrades >= MAX_NEAR_OBJECTS or available == 0 then return end
+                if upgrades >= maxNear or available == 0 then return end
             end
         end
     end
+end
+
+-- Keep the relative order, but let every building go ahead of the props.
+-- Return the faces that the props would use.
+local function putBuildingsFirst(scene)
+    local candidates, models = scene.candidates, ns.objectModels
+    local props = scene.props or {}
+    scene.props = props
+    local buildings, count, faces = 0, 0, 0
+    for index = 1, #candidates do
+        local candidate = candidates[index]
+        if models[candidate.id].kind == "wmo" then
+            buildings = buildings + 1
+            candidates[buildings] = candidate
+        else
+            count = count + 1
+            props[count] = candidate
+            faces = faces + (models[candidate.id].faceCount or 0)
+        end
+    end
+    for index = 1, count do
+        candidates[buildings + index] = props[index]
+        props[index] = nil
+    end
+    return faces
 end
 
 local function projectVertices(points, candidate, model, camera, project, collectBounds)
@@ -237,18 +305,26 @@ local function placeModel(points, candidate, model, camera, project, putFace, re
     return count
 end
 
-function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dragging, budget, project, putFace, putFootprint)
+function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dragging, budget, project, putFace, putFootprint, highDetail)
     local tiles = regionKey and ns.objectTiles and ns.objectTiles[regionKey]
-    if not tiles or not ns.objectModels or not ns.GetObjectModel or camera.span > MAX_SCENERY_SPAN
+    local maxScenerySpan = highDetail and 18 or MAX_SCENERY_SPAN
+    if not tiles or not ns.objectModels or not ns.GetObjectModel or camera.span > maxScenerySpan
         or left >= right or top >= bottom or budget < 1 then
         return 0
     end
     for index = #scene.candidates, 1, -1 do
         scene.candidates[index] = nil
     end
-    scanPlacements(scene, camera, left, top, right, bottom, tiles, dragging and 24 or 44, project)
-    if not dragging and camera.span <= NEAR_MODEL_SPAN then
-        planNearModels(scene.candidates, camera, budget)
+    local candidateLimit = dragging and (highDetail and 42 or 24) or (highDetail and 96 or 44)
+    scanPlacements(scene, camera, left, top, right, bottom, tiles, candidateLimit, project, highDetail)
+    -- The small dragging budget shows more when props keep their own rank.
+    local propReserve = 0
+    if highDetail and not dragging then
+        propReserve = min(putBuildingsFirst(scene), floor(budget * PROP_SHARE))
+    end
+    local nearSpan = highDetail and 4.0 or NEAR_MODEL_SPAN
+    if not dragging and camera.span <= nearSpan then
+        planNearModels(scene.candidates, camera, budget, highDetail, propReserve)
     end
     local count = 0
     for _, candidate in ipairs(scene.candidates) do
@@ -256,9 +332,12 @@ function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dr
         if not model or #model.faces ~= candidate.nearFaces * 3 then
             model = ns.GetObjectModel(candidate.id)
         end
+        local baseInfo = ns.objectModels[candidate.id]
+        local limit = baseInfo.kind == "wmo" and budget - propReserve or budget
         -- Preserve complete silhouettes when nearing the shared draw limit.
-        if model and #model.faces / 3 <= budget - count then
-            local footprint = ns.objectModels[candidate.id].kind == "wmo" and putFootprint
+        if model and #model.faces / 3 <= limit - count then
+            local footprint = baseInfo.kind == "wmo"
+                and (baseInfo.radius * candidate.scale <= 90) and putFootprint
             count = placeModel(scene.points, candidate, model, camera, project, putFace, budget, count, footprint)
         end
     end
