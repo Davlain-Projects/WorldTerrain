@@ -108,6 +108,9 @@ python tools/build_map_overlays.py "$CLIENT" "$CASC_LIB" "$ADDON/MapOverlays.lua
 # In each direction, tall trees that cover part of a building are left out.
 # Giant trees that rise above a city, and models with flat crowns, are left out of every image.
 # Textures missing from the local client appear as a plain color, and the export lists them.
+# To fetch them from Blizzard's server, put their IDs in a text file, one per line, run
+# this command, and then export and render the city again:
+#   python tools/read_materials.py "$CLIENT" "$CASC_LIB" "$BUILD/scenery-originals" --ids "$BUILD/missing-textures.txt"
 # "$BUILD/unsplit" is the --merge-indexes output from before --split-cities.
 test -f "$ADDON/CityViewData.lua" || printf '%s
 ' '-- No rendered city views.' > "$ADDON/CityViewData.lua"
