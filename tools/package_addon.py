@@ -27,8 +27,12 @@ def package(destination, addon=ROOT):
             opaque = re.findall(r'^    \[(\d+)\] = "o",$', path.read_text(), re.MULTILINE)
             paths.extend(addon / "SceneryMaterials" / (file_id + "o.blp") for file_id in opaque)
         if path.name == "CityViewData.lua":
-            for city, count in re.findall(r'name = "(\w+)".*directions = (\d+) }', path.read_text()):
-                paths.extend(addon / "CityViews" / f"{city}_{index:02d}.blp" for index in range(int(count)))
+            for city, columns, rows, count in re.findall(
+                    r'name = "(\w+)".*columns = (\d+), rows = (\d+), directions = (\d+) }', path.read_text()):
+                parts = int(columns) * int(rows)
+                suffixes = [f"_{part + 1}" for part in range(parts)] if parts > 1 else [""]
+                paths.extend(addon / "CityViews" / f"{city}_{index:02d}{suffix}.blp"
+                             for index in range(int(count)) for suffix in suffixes)
                 paths.append(addon / "CityViews" / f"{city}_mask.tga")
         if path.name == "MaterialFiles.lua":
             ids = re.findall(r"^    \[(\d+)\] = true,$", path.read_text(), re.MULTILINE)

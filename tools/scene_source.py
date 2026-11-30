@@ -220,7 +220,33 @@ def _refine_landmarks(root, groups, files, read):
     return refined
 
 
-def wmo_mesh(data, read, *, landmarks=False):
+# Extra blend mode bit of an image mesh: WoW hides the back of these faces.
+ONE_SIDED = 4
+
+
+def _outdoor_groups(flags, occluder, open_air=False):
+    """Select exterior groups. Open-air districts are flagged as interiors,
+    but they are lit like the outdoors (0x40), unlike the inside of a house.
+    """
+    outside = ((flags & 0x8) != 0) | ((flags & 0x2000) == 0)
+    if open_air:
+        outside |= (flags & 0x40) != 0
+    return ~occluder & outside
+
+
+def _finest_exterior(root, groups, files, outdoor):
+    """Use the most detailed authored city LOD, keeping groups that it lacks.
+
+    Open-air districts may exist only in LOD 0. Do not use all of LOD 0,
+    because it also holds every interior of the city.
+    """
+    lods = np.frombuffer(root["GFID"], "<u4")
+    full, detailed = lods[:groups], lods[groups:2 * groups]
+    chosen = np.where(detailed > 0, detailed, files)
+    return np.where((chosen == 0) & outdoor, full, chosen)
+
+
+def wmo_mesh(data, read, *, landmarks=False, finest=False):
     root = dict(chunks(data))
     groups = struct.unpack_from("<I", root["MOHD"], 4)[0]
     momt = np.frombuffer(root["MOMT"], "<u4").reshape(-1, 16)
@@ -236,9 +262,11 @@ def wmo_mesh(data, read, *, landmarks=False):
             if not occluder[gi] and _group_name(mogn, int(mogi[gi, 7])).lower() == "antiportal":
                 occluder[gi] = True
     files, is_baked_lod = _select_wmo_files(root, groups, flags, occluder, read)
-    if landmarks and is_baked_lod:
+    if finest and is_baked_lod:
+        files = _finest_exterior(root, groups, files, _outdoor_groups(flags, occluder, open_air=True))
+    elif landmarks and is_baked_lod:
         files = _refine_landmarks(root, groups, files, read)
-    strict_exterior = (~occluder) & (((flags & 0x8) != 0) | ((flags & 0x2000) == 0))
+    strict_exterior = _outdoor_groups(flags, occluder, open_air=finest)
     has_any_ext = strict_exterior.any()
     vertices, triangles, uv_faces, tex_ids, modes = [], [], [], [], []
     base = 0
@@ -281,7 +309,8 @@ def wmo_mesh(data, read, *, landmarks=False):
                 continue
             batch_faces.append(tri)
             tex_ids.append(np.full(len(tri), textures[material], dtype="<u4"))
-            modes.append(np.full(len(tri), blends[material], dtype=np.uint8))
+            one_sided = ONE_SIDED if finest and not momt[material, 0] & 4 else 0
+            modes.append(np.full(len(tri), blends[material] | one_sided, dtype=np.uint8))
         if batch_faces:
             tri = np.concatenate(batch_faces)
             triangles.append(tri.astype(np.int32) + base)

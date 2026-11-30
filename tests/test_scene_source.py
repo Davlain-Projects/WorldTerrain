@@ -5,8 +5,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import numpy as np
-from scene_source import (_refine_landmarks, m2_mesh, placement_records, project_uvs, reduce_city_block,
-                          split_giant_wmo)
+from scene_source import (_finest_exterior, _refine_landmarks, m2_mesh, placement_records, project_uvs, reduce_city_block,
+                          split_giant_wmo, wmo_mesh)
 
 
 class SceneFormatTest(unittest.TestCase):
@@ -141,6 +141,42 @@ class SceneFormatTest(unittest.TestCase):
         root = {"GFID": np.arange(1, 17, dtype="<u4").tobytes(), "MOGI": boxes.tobytes()}
         refined = _refine_landmarks(root, 4, np.arange(13, 17, dtype="<u4"), files.__getitem__)
         self.assertEqual(refined.tolist(), [5, 14, 15, 16])
+
+    def test_finest_exterior_uses_lod_1_and_adds_districts_from_the_full_model(self):
+        # Rows: LOD 0 (with interiors) to LOD 3. The second group has no LOD 1.
+        # The last two exist only in LOD 0: an open-air district and a house interior.
+        lods = np.array([[1, 2, 3, 20, 21], [4, 0, 6, 0, 0], [7, 8, 9, 0, 0], [10, 11, 0, 0, 0]], "<u4")
+        outdoor = np.array([True, False, True, True, False])
+        result = _finest_exterior({"GFID": lods.tobytes()}, 5, lods[3], outdoor)
+        self.assertEqual(result.tolist(), [4, 11, 6, 20, 0])
+
+    def test_finest_building_adds_open_air_groups_and_marks_one_sided_faces(self):
+        def chunk(tag, body):
+            return tag[::-1].encode() + struct.pack("<I", len(body)) + body
+
+        def group(x):
+            header = bytearray(68)
+            struct.pack_into("<3H", header, 40, 0, 0, 2)
+            vertices = struct.pack("<9f", x, 0, 0, x + 1, 0, 0, x, 1, 0)
+            batches = b"".join(struct.pack("<12sIHHHBB", bytes(12), 0, 3, 0, 2, 0, material) for material in (0, 1))
+            return chunk("MOGP", bytes(header) + chunk("MOVI", struct.pack("<3H", 0, 1, 2)) + chunk("MOVT", vertices)
+                         + chunk("MOTV", bytes(24)) + chunk("MOBA", batches))
+
+        # An outdoor group, a district lit like the outdoors, and a house interior.
+        flags = (0x8, 0x2040, 0x2000)
+        mogi = b"".join(struct.pack("<I6fi", flag, *([0] * 6), -1) for flag in flags)
+        # The second material is drawn on both sides.
+        momt = b"".join(struct.pack("<16I", two_sided, 0, 0, texture, *([0] * 12))
+                        for two_sided, texture in ((0, 71), (4, 72)))
+        root = (chunk("MOHD", struct.pack("<2I", 2, 3) + bytes(56)) + chunk("MOMT", momt) + chunk("MOGI", mogi)
+                + chunk("GFID", struct.pack("<3I", 100, 101, 102)))
+        read = {100: group(0), 101: group(10), 102: group(20)}.__getitem__
+        live = wmo_mesh(root, read)
+        self.assertEqual(sorted(set(live[0][:, 0])), [0, 1])
+        self.assertEqual(live[4].tolist(), [0, 0])
+        image = wmo_mesh(root, read, finest=True)
+        self.assertEqual(sorted(set(image[0][:, 0])), [0, 1, 10, 11])
+        self.assertEqual((image[3].tolist(), image[4].tolist()), ([71, 72] * 2, [4, 0] * 2))
 
     def test_native_building_scale_flag(self):
         payload = struct.pack("<II6f6f4H", 498, 42, 100, 7, 122, 0, 90, 0, *([0]*6), 8,0,0,0)

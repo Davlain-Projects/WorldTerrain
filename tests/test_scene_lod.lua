@@ -87,6 +87,21 @@ assert(total == 12 and drawn[1] == 2 and drawn[6] == 2 and not reads[offset + 1]
 drawn, total = draw(6, 0.5, false, 11)
 assert(total == 10 and drawn[1] == 2 and drawn[5] == 2 and not reads[offset + 1])
 
+-- Giant flat crowns would cover whole zones. They must not be drawn or use
+-- the faces of other objects, which still appear after them.
+do
+    local crown = 202050
+    local saved = township[1]
+    township[1] = placement(crown, 120)
+    fixture(crown, 8, 60, "m2")
+    fixture(2, 2, 30, "m2")
+    drawn, total = draw(2, 0.5, false, 8)
+    assert(not drawn[crown] and not reads[crown], "a giant flat crown must stay hidden")
+    assert(drawn[2] == 2 and total == 2, "other props must use the faces that it would take")
+    township[1] = saved
+    fixture(2, 2)
+end
+
 -- High-detail mode upgrades more nearby buildings and keeps scenery visible farther out
 drawn, total = draw(6, 0.5, false, 40, true)
 assert(total == 18, "high-detail upgrades all six nearby buildings (up to 10)")

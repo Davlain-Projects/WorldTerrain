@@ -98,10 +98,16 @@ python tools/pack_objects.py --placements "$BUILD/placements" --models "$BUILD/m
 python tools/build_map_overlays.py "$CLIENT" "$CASC_LIB" "$ADDON/MapOverlays.lua"
 
 # Optional: render detailed city views with Blender 4.5 (BLENDER is its executable).
+# PLACES in tools/city_views.py lists every available city and town. Repeat the first
+# two commands for each CITY you want.
 # Without them, only the placeholder command below these comments is needed.
-#   python tools/city_views.py export "$CLIENT" "$CASC_LIB" "$BUILD/terrain" "$BUILD/unsplit" "$BUILD/scenery-originals" theramore "$BUILD/city-scenes/theramore"
-#   "$BLENDER" -b --factory-startup --python-exit-code 1 -P tools/render_city_views.py -- "$BUILD/city-scenes/theramore" --samples 128
-#   python tools/city_views.py pack "$BUILD/city-scenes/theramore" --addon "$ADDON"
+#   python tools/city_views.py export "$CLIENT" "$CASC_LIB" "$BUILD/terrain" "$BUILD/unsplit" "$BUILD/scenery-originals" "$CITY" "$BUILD/city-scenes/$CITY"
+#   "$BLENDER" -b --factory-startup --python-exit-code 1 -P tools/render_city_views.py -- "$BUILD/city-scenes/$CITY" --samples 96
+#   python tools/city_views.py pack "$BUILD"/city-scenes/* --addon "$ADDON"
+# Packing replaces the whole catalog, so pass every rendered city in one command.
+# In each direction, tall trees that cover part of a building are left out.
+# Giant trees that rise above a city, and models with flat crowns, are left out of every image.
+# Textures missing from the local client appear as a plain color, and the export lists them.
 # "$BUILD/unsplit" is the --merge-indexes output from before --split-cities.
 test -f "$ADDON/CityViewData.lua" || printf '%s
 ' '-- No rendered city views.' > "$ADDON/CityViewData.lua"

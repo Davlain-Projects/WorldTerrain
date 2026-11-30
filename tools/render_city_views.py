@@ -13,11 +13,15 @@ import time
 import bpy
 from bpy_extras.object_utils import world_to_camera_view
 from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
 import numpy as np
 
-WIDTH = 2048
 # The addon draws flat ground at about 93% brightness. Emission is linear.
-SEA_BRIGHTNESS = 0.93 ** 2.2
+WATER_BRIGHTNESS = 0.93 ** 2.2
+# Same value as in scene_source.py.
+ONE_SIDED = 4
+# A ceiling faces down at least this much.
+CEILING_SLOPE = 0.1
 
 
 def make_material(name, path, mode, extension="REPEAT"):
@@ -33,14 +37,24 @@ def make_material(name, path, mode, extension="REPEAT"):
     # Building alpha holds shine rather than opacity. Do not let it hide color.
     texture.image.alpha_mode = "CHANNEL_PACKED"
     links.new(texture.outputs["Color"], shader.inputs["Base Color"])
-    if mode == 1:
+    blend = mode & 3
+    if blend == 1:
         cutout = nodes.new("ShaderNodeMath")
         cutout.operation = "GREATER_THAN"
         cutout.inputs[1].default_value = 0.5
         links.new(texture.outputs["Alpha"], cutout.inputs[0])
         links.new(cutout.outputs[0], shader.inputs["Alpha"])
-    elif mode == 2:
+    elif blend == 2:
         links.new(texture.outputs["Alpha"], shader.inputs["Alpha"])
+    if mode & ONE_SIDED:
+        # Match WoW, which does not draw the back of these faces.
+        output = next(node for node in nodes if node.type == "OUTPUT_MATERIAL")
+        geometry = nodes.new("ShaderNodeNewGeometry")
+        clear, mix = nodes.new("ShaderNodeBsdfTransparent"), nodes.new("ShaderNodeMixShader")
+        links.new(geometry.outputs["Backfacing"], mix.inputs["Fac"])
+        links.new(shader.outputs[0], mix.inputs[1])
+        links.new(clear.outputs[0], mix.inputs[2])
+        links.new(mix.outputs[0], output.inputs["Surface"])
     return material
 
 
@@ -62,7 +76,7 @@ def make_mesh(scene, name, vertices, triangles, uvs):
 
 
 def make_water(path):
-    """Sea surface at height zero with the overhead map: clearer at the shore."""
+    """Water surface with the overhead map: clearer near the shore."""
     material = bpy.data.materials.new("water")
     material.use_nodes = True
     nodes, links = material.node_tree.nodes, material.node_tree.links
@@ -75,7 +89,7 @@ def make_water(path):
     texture.image = bpy.data.images.load(path)
     texture.extension = "EXTEND"
     links.new(texture.outputs["Color"], surface.inputs["Color"])
-    surface.inputs["Strength"].default_value = SEA_BRIGHTNESS
+    surface.inputs["Strength"].default_value = WATER_BRIGHTNESS
     links.new(depth.outputs["Color"], mix.inputs["Fac"])
     links.new(clear.outputs[0], mix.inputs[1])
     links.new(surface.outputs[0], mix.inputs[2])
@@ -83,14 +97,48 @@ def make_water(path):
     return material
 
 
-def build(scene, folder):
+def exposed_ceilings(vertices, triangles, modes):
+    """Select one-sided ceilings with nothing above them.
+
+    Some buildings have no roof, because players only see them from inside.
+    Their ceiling closes them when it also shows from above.
+    """
+    corners = vertices[triangles].astype(np.float64)
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    length = np.maximum(np.linalg.norm(normals, axis=1), 1e-9)
+    found = np.zeros(len(triangles), dtype=bool)
+    ceilings = np.flatnonzero((modes & ONE_SIDED > 0) & (normals[:, 2] < -CEILING_SLOPE * length))
+    tree = BVHTree.FromPolygons(vertices.tolist(), triangles.tolist())
+    weights = np.array(((1, 1, 1), (8, 1, 1), (1, 8, 1), (1, 1, 8)), dtype=float)
+    weights /= weights.sum(axis=1, keepdims=True)
+    for face in ceilings:
+        found[face] = any(tree.ray_cast(Vector(point) + Vector((0, 0, 0.02)), Vector((0, 0, 1)))[0] is None
+                          for point in weights @ corners[face])
+    return found
+
+
+def build(scene, folder, closed_ceilings=False):
     data = np.load(os.path.join(folder, "objects.npz"))
-    objects = make_mesh(scene, "objects", data["vertices"], data["triangles"], data["uvs"])
-    pairs, index = np.unique(np.column_stack((data["texture_ids"], data["blend_modes"])), axis=0, return_inverse=True)
-    for texture, mode in pairs:
-        objects.data.materials.append(make_material(f"{texture}_{mode}", os.path.join(folder, f"{texture}.png"), int(mode)))
-    objects.data.polygons.foreach_set("material_index", index.ravel().astype(np.int32))
-    objects.data.update()
+    modes = data["blend_modes"].copy()
+    if closed_ceilings:
+        exposed = exposed_ceilings(data["vertices"], data["triangles"], modes)
+        modes[exposed] &= ~np.uint8(ONE_SIDED)
+        print(f"RESULT {exposed.sum()} exposed ceiling faces", flush=True)
+    pairs, index = np.unique(np.column_stack((data["texture_ids"], modes)), axis=0, return_inverse=True)
+    materials = [make_material(f"{texture}_{mode}", os.path.join(folder, f"{texture}.png"), int(mode))
+                 for texture, mode in pairs]
+    vertices, triangles, uvs, hidden = (data[key] for key in ("vertices", "triangles", "uvs", "hidden_from"))
+    uvs = uvs.reshape(len(triangles), 3, 2)
+    for bits in np.unique(hidden):
+        # Trees with the same hidden directions share one object.
+        chosen = hidden == bits
+        used, corners = np.unique(triangles[chosen], return_inverse=True)
+        objects = make_mesh(scene, "objects", vertices[used], corners.reshape(-1, 3), uvs[chosen])
+        objects["hidden_from"] = int(bits)
+        for material in materials:
+            objects.data.materials.append(material)
+        objects.data.polygons.foreach_set("material_index", index.ravel()[chosen].astype(np.int32))
+        objects.data.update()
     for path in sorted(glob.glob(os.path.join(folder, "ground_*.npz"))):
         tile = np.load(path)
         heights, size = tile["heights"], float(tile["size"])
@@ -105,15 +153,21 @@ def build(scene, folder):
                            np.column_stack((across.ravel(), down.ravel()))[triangles])
         ground.data.materials.append(make_material(os.path.basename(path), path[:-3] + "png", 0, "EXTEND"))
         ground.data.polygons.foreach_set("use_smooth", [True] * len(triangles))
-        if heights.min() < 0:
-            surface = vertices.copy()
-            surface[:, 2] = 0
-            sea = make_mesh(scene, "water", surface, triangles,
-                            np.column_stack((across.ravel(), down.ravel()))[triangles])
-            opacity = np.clip(0.55 - heights.ravel() / 14, 0.55, 1)
+        water = tile["water"]
+        if len(water):
+            corners = water.reshape(-1, 3)
+            surface = np.column_stack((float(tile["east"]) + corners[:, 0] * size,
+                                       float(tile["north"]) - corners[:, 1] * size, corners[:, 2]))
+            first = 4 * np.arange(len(water))
+            quads = np.concatenate((np.column_stack((first, first + 1, first + 2)),
+                                    np.column_stack((first, first + 2, first + 3))))
+            sea = make_mesh(scene, "water", surface, quads, corners[:, :2][quads])
+            column = np.rint(corners[:, 0] * (count - 1)).astype(int).clip(0, count - 1)
+            row = np.rint(corners[:, 1] * (count - 1)).astype(int).clip(0, count - 1)
+            opacity = np.clip(0.55 + (corners[:, 2] - heights[row, column]) / 14, 0.55, 1)
             layer = sea.data.color_attributes.new("depth", "FLOAT_COLOR", "POINT")
             layer.data.foreach_set("color", np.repeat(opacity, 4).astype(np.float32))
-            sea.data.materials.append(make_water(path.replace("ground_", "sea_")[:-3] + "png"))
+            sea.data.materials.append(make_water(path.replace("ground_", "water_")[:-3] + "png"))
     return len(data["triangles"])
 
 
@@ -162,12 +216,13 @@ def aim(camera, city, yaw):
 def alignment_error(scene, camera, city, yaw):
     """Compare Blender's projection with the addon's formula, in pixels of the final image."""
     pitch, worst = math.radians(city["pitch"]), 0
-    for east, north, height in ((0, 0, 0), (200, 0, 10), (-150, 120, 60), (60, -210, 95), (-240, -90, -20)):
+    for east, north, rise in ((0, 0, 0), (200, 0, 10), (-150, 120, 60), (60, -210, 95), (-240, -90, -20)):
+        height = city["base"] + rise
         seen = world_to_camera_view(scene, camera, Vector((east, north, height)))
         across = east * math.cos(yaw) - north * math.sin(yaw)
         depth = east * math.sin(yaw) + north * math.cos(yaw)
         above = depth * math.sin(pitch) + (height - city["base"]) * math.cos(pitch)
-        scale = WIDTH / city["width"]
+        scale = scene.render.resolution_x / city["width"]
         worst = max(worst, abs((seen.x - 0.5) * city["width"] - across) * scale,
                     abs((seen.y - 0.5) * city["height"] - above) * scale)
     return worst
@@ -184,7 +239,7 @@ def main():
     started = time.time()
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
-    triangles = build(scene, args.scene)
+    triangles = build(scene, args.scene, city.get("closed_ceilings", False))
     add_light(scene)
     lens = bpy.data.cameras.new("camera")
     lens.type, lens.ortho_scale, lens.clip_start, lens.clip_end = "ORTHO", city["width"], 1, 4000
@@ -194,11 +249,13 @@ def main():
     scene.render.engine = "CYCLES"
     device = use_gpu(scene)
     scene.cycles.samples, scene.cycles.use_denoising = args.samples, True
-    scene.cycles.max_bounces, scene.cycles.transparent_max_bounces = 3, 32
-    scene.render.resolution_x = WIDTH
-    scene.render.resolution_y = round(WIDTH * city["height"] / city["width"])
+    scene.cycles.max_bounces, scene.cycles.transparent_max_bounces = 3, 64
+    scene.render.resolution_x = city["tile"][0] * city["columns"]
+    scene.render.resolution_y = round(scene.render.resolution_x * city["height"] / city["width"])
     scene.view_settings.view_transform = "Standard"
     scene.render.image_settings.file_format = "PNG"
+    # Keep the sky transparent. It only lights the scene.
+    scene.render.film_transparent, scene.render.image_settings.color_mode = True, "RGBA"
     print(f"RESULT {triangles} triangles, {device}, {scene.render.resolution_x}x{scene.render.resolution_y}", flush=True)
     worst = 0
     for index in range(city["directions"]):
@@ -206,6 +263,8 @@ def main():
             continue
         yaw = 2 * math.pi * index / city["directions"]
         aim(camera, city, yaw)
+        for item in scene.objects:
+            item.hide_render = bool(item.get("hidden_from", 0) >> index & 1)
         bpy.context.view_layer.update()
         worst = max(worst, alignment_error(scene, camera, city, yaw))
         scene.render.filepath = os.path.join(args.scene, f"view_{index:02d}.png")

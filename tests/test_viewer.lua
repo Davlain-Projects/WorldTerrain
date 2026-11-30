@@ -450,6 +450,33 @@ end
 viewer:SetObjectsEnabled(true)
 update()
 
+-- The clean image shows the seabed, so it must not replace visible water.
+local function cleanFaces(region, water)
+    ns.terrain[region] = {
+        tiles = ns.terrain.scenery.tiles,
+        textures = ns.terrain.scenery.textures,
+        groundTextures = ns.terrain.scenery.groundTextures,
+        water = water,
+    }
+    ns.objectTiles[region] = ns.objectTiles.scenery
+    assert(viewer:SetTerrain(region, centerX, centerY, 1))
+    update()
+    local count = 0
+    for _, texture in ipairs(terrainTextures()) do
+        if texture.file == 23457 and (texture.gradientAlpha or texture.color[4] > 0) then
+            count = count + 1
+        end
+    end
+    return count
+end
+local dryGround = cleanFaces("dry", nil)
+assert(dryGround > 0, "a dry house lost its clean ground")
+assert(cleanFaces("flooded", { [tileKey] = string.rep("\255", 512) }) == 0,
+    "clean ground replaced visible water around a dock")
+local shore = cleanFaces("shore", { [tileKey] = string.rep("\255\255\255\255\0\0\0\0", 64) })
+assert(shore > 0 and shore < dryGround, "only the dry side of the shore should use clean ground")
+assert(cleanFaces("badWater", { [tileKey] = "\255" }) == dryGround, "invalid water data changed the map")
+
 ns.terrain.noCleanTexture = {
     tiles = ns.terrain.scenery.tiles,
     textures = ns.terrain.scenery.textures,
@@ -729,12 +756,14 @@ do
     local savedClear = methods.ClearAllPoints
     function methods:ClearAllPoints() end
     function methods:AddMaskTexture(mask) self.cityMask = mask end
+    local savedShown = methods.SetShown
+    function methods:SetShown(shown) if shown then self:Show() else self:Hide() end end
     function methods:CreateMaskTexture()
-        layer = { holder = self }
+        layer = { holder = self.parent }
         return setmetatable({}, { __index = function() return function() return true end end })
     end
     ns.cityViews = { { name = "fixture", region = "sharedSlope", x = 14.9, y = 21.5, height = -20,
-        width = 780, tall = 450, radius = 325, pitch = 35, directions = 16 } }
+        width = 780, tall = 450, radius = 325, pitch = 35, columns = 1, rows = 1, directions = 16 } }
     assert(loadfile("WorldTerrain/CityViews.lua"))("WorldTerrain", ns)
     local cityViewer = ns.CreateViewer(CreateFrame("Frame"))
     local function redraw() cityViewer.scripts.OnUpdate(cityViewer, 1 / 20) end
@@ -752,17 +781,18 @@ do
     mouseX = 470
     cityViewer.scripts.OnUpdate(cityViewer, 1 / 20)
     local turning = cityViewer:GetCameraOrientation()
-    assert(math.abs(turning - (yaw - 0.24)) < 1e-6, "dragging must turn freely")
+    assert(math.abs(turning) < 1e-6, "dragging must go to the nearest rendered direction")
     mouseButton = nil
     cityViewer.scripts.OnMouseUp(cityViewer, "LeftButton")
     redraw()
     local released = cityViewer:GetCameraOrientation()
-    assert(math.abs(released) < 1e-6, "releasing must snap to the nearest direction")
+    assert(math.abs(released) < 1e-6, "releasing must keep the rendered direction")
     cityViewer:SetViewMode("2d")
     redraw()
     assert(select(2, cityViewer:GetCameraOrientation()) == math.pi / 2, "city images must not affect the 2D view")
     ns.cityViews, ns.SnapCityView, ns.DrawCityView, ns.HideCityView, ns.ReleaseCityView = nil, nil, nil, nil, nil
     methods.CreateMaskTexture, methods.AddMaskTexture, methods.ClearAllPoints = nil, nil, savedClear
+    methods.SetShown = savedShown
     CreateFrame = savedCreate
 end
 

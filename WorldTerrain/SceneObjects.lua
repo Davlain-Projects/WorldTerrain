@@ -15,6 +15,12 @@ local MAX_VALUE = 3
 -- Keep some trees and props even when a city could use every face.
 local PROP_SHARE = 0.1
 local DEFAULT_COLOR = 0x9A8C73
+-- Trees with giant, flat crowns. From above they look like solid blocks and
+-- cover towns and most of some zones, such as Moonglade.
+local GIANT_CROWNS = {
+    [201902] = true, [201915] = true, [201936] = true, [201938] = true,
+    [202050] = true, [202271] = true, [202858] = true, [7549686] = true,
+}
 local TO_RADIANS = math.pi / 18000
 local min, max, floor, abs = math.min, math.max, math.floor, math.abs
 local cos, sin, sqrt = math.cos, math.sin, math.sqrt
@@ -79,7 +85,7 @@ local function scanPlacements(scene, camera, left, top, right, bottom, tiles, li
                     if model and not isBuilding and not drawTileProps and ns.objectBuildingsFirst then
                         break
                     end
-                    if model and (isBuilding or drawTileProps) then
+                    if model and (isBuilding or drawTileProps) and not GIANT_CROWNS[id] then
                         local scaleLow, scaleHigh = byte(bytes, offset + 16, offset + 17)
                         local scale = (scaleLow + 256 * scaleHigh) / 1024
                         local radius = model.radius * scale * size

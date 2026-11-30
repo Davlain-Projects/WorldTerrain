@@ -25,6 +25,7 @@ local HIGH_GROUND_OVERLAYS = 1400
 local FOOTPRINT_PADDING = 0.015
 local FOOTPRINT_FEATHER = 0.036
 local FOOTPRINT_RADIUS = FOOTPRINT_PADDING + FOOTPRINT_FEATHER
+local WATER_CELLS = 64
 local GROUND_START_PIXELS_PER_YARD = 0.55
 local GROUND_FULL_PIXELS_PER_YARD = 1.12
 local HIGH_GROUND_START_PIXELS_PER_YARD = 0.38
@@ -147,6 +148,7 @@ local function prepareTerrain(entry, samples)
     local bounds = type(entry.bounds) == "table" and entry.bounds or {}
     local textures = type(entry.textures) == "table" and entry.textures or {}
     local groundTextures = type(entry.groundTextures) == "table" and entry.groundTextures or {}
+    local water = type(entry.water) == "table" and entry.water or {}
     for tileKey, bytes in pairs(entry.tiles) do
         if finite(tileKey) and tileKey % 1 == 0 and tileKey >= 0 and tileKey < WORLD_TILES ^ 2
             and type(bytes) == "string" and #bytes == samples * samples * 2 then
@@ -162,6 +164,10 @@ local function prepareTerrain(entry, samples)
             end
             local tile = { key = tileKey, x = x, y = y, bytes = bytes, low = low, high = high,
                 order = #terrain.orderedTiles + 1, fileID = fileID, groundID = groundID }
+            local mask = water[tileKey]
+            if type(mask) == "string" and #mask == WATER_CELLS * WATER_CELLS / 8 then
+                tile.water = mask
+            end
             terrain.hasCleanGround = terrain.hasCleanGround or groundID ~= nil
             terrain.tiles[tileKey] = tile
             terrain.orderedTiles[#terrain.orderedTiles + 1] = tile
@@ -600,6 +606,20 @@ local function groundOpacity(bin, x, y, strength)
     return opacity * strength
 end
 
+-- Check the water cells around a point. A point between cells touches several.
+local function touchesWater(mask, u, v)
+    local x, y = u * WATER_CELLS, v * WATER_CELLS
+    for row = max(0, floor(y - 0.5)), min(WATER_CELLS - 1, floor(y + 0.5)) do
+        for column = max(0, floor(x - 0.5)), min(WATER_CELLS - 1, floor(x + 0.5)) do
+            local value = string.byte(mask, row * WATER_CELLS / 8 + floor(column / 8) + 1)
+            if floor(value / 2 ^ (column % 8)) % 2 == 1 then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 local function vertexGroundOpacity(state, tile, bin, u, v)
     local terrain = state.terrain
     local key = (u + v * terrain.samples) * terrain.intervals
@@ -607,6 +627,10 @@ local function vertexGroundOpacity(state, tile, bin, u, v)
     local weight = weights[key]
     if weight == nil then
         weight = groundOpacity(bin, tile.x + u, tile.y + v, state.groundStrength)
+        -- The clean image shows the seabed instead of the water.
+        if weight > 0 and tile.water and touchesWater(tile.water, u, v) then
+            weight = 0
+        end
         weights[key] = weight
     end
     return weight

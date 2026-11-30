@@ -110,6 +110,55 @@ def sample_tile(data, tile_x, tile_y, units_per_yard=1):
     return rounded.astype("<i2")
 
 
+def water_surface(body, x, y, cells=8):
+    """Read the visible water of one tile: cell corners as (tile u, tile v, height).
+
+    Corners that belong to no visible cell hold arbitrary heights, so limit
+    every height to the range that the client stores for its layer.
+    """
+    quads = []
+    for chunk in range(256):
+        row, column = divmod(chunk, 16)
+        instances, layers, _ = struct.unpack_from("<3I", body, chunk * 12)
+        for layer in range(layers):
+            _, _, low, high, left, top, width, height, visible, heights = struct.unpack_from(
+                "<2H2f4B2I", body, instances + 24 * layer)
+            count = (width + 1) * (height + 1)
+            if not width or not height or left + width > cells or top + height > cells:
+                continue
+            levels = np.full(count, low, dtype=float)
+            if heights and heights + 4 * count <= len(body):
+                stored = np.frombuffer(body, "<f4", count, heights).astype(float)
+                levels = np.clip(np.where(np.isfinite(stored), stored, low), low, high)
+            levels = levels.reshape(height + 1, width + 1)
+            for j in range(height):
+                for i in range(width):
+                    bit = j * width + i
+                    if visible and not body[visible + bit // 8] >> (bit % 8) & 1:
+                        continue
+                    quads.append([((column + (left + i + di) / cells) / 16,
+                                   (row + (top + j + dj) / cells) / 16, levels[j + dj, i + di])
+                                  for dj, di in ((0, 0), (1, 0), (1, 1), (0, 1))])
+    return np.array(quads, dtype=np.float32).reshape(-1, 4, 3)
+
+
+def water_mask(body, heights, cells=64):
+    """Return one bit per cell, by rows, where water covers the ground.
+
+    Return None for a tile without visible water.
+    """
+    water = water_surface(body, 0, 0)
+    if not len(water):
+        return None
+    u, v, level = water.mean(axis=1).T
+    side = heights.shape[0] - 1
+    ground = heights[np.rint(v * side).astype(int), np.rint(u * side).astype(int)]
+    covered = level > ground
+    bits = np.zeros((cells, cells), dtype=bool)
+    bits[np.floor(v[covered] * cells).astype(int), np.floor(u[covered] * cells).astype(int)] = True
+    return np.packbits(bits, bitorder="little").tobytes() if bits.any() else None
+
+
 def framing_bounds(bounds):
     # Fit the main connected terrain, including its offshore islands. Some
     # clients store a second, isolated developer patch at the grid origin.
@@ -168,7 +217,8 @@ def build(raw_dir, destination):
                 with (out / filename).open("w", encoding="ascii", newline="\n") as output:
                     output.write(f'local _, ns = ...\nlocal area = ns.terrain["{key}"]\n')
                     for index in keys[offset:offset + 20]:
-                        grid = sample_tile((cache / f"{index}.adt").read_bytes(), index % 64, index // 64, HEIGHT_UNITS_PER_YARD)
+                        data = (cache / f"{index}.adt").read_bytes()
+                        grid = sample_tile(data, index % 64, index // 64, HEIGHT_UNITS_PER_YARD)
                         packed = grid.tobytes()
                         low = int(grid.min()) / HEIGHT_UNITS_PER_YARD
                         high = int(grid.max()) / HEIGHT_UNITS_PER_YARD
@@ -179,6 +229,10 @@ def build(raw_dir, destination):
                         ground_texture = struct.unpack_from("<I", maid, index * 32 + 20)[0]
                         if ground_texture:
                             output.write(f"area.groundTextures[{index}] = {ground_texture}\n")
+                            body = dict(chunks(data)).get("MH2O")
+                            water = None if body is None else water_mask(body, grid / HEIGHT_UNITS_PER_YARD)
+                            if water:
+                                output.write(f"area.water[{index}] = {lua_bytes(water)}\n")
                         if texture_id:
                             output.write(f"area.textures[{index}] = {texture_id}\n")
                         output.write(f"area.tiles[{index}] = {lua_bytes(packed)}\n")
@@ -191,7 +245,7 @@ def build(raw_dir, destination):
                 f.write(f'-- {count} WDT tiles; sample SHA-256 {digest}\n')
                 f.write(f'ns.terrain["{key}"] = {{title = "{title}", titleES = "{SPANISH_TITLES.get(world, title)}", '
                         f'continentID = {world}, uiMapID = {ui_map or "nil"}, '
-                        f'viewBounds = {{{box}}}, tiles = {{}}, bounds = {{}}, textures = {{}}, groundTextures = {{}}, zones = {{{zone_labels(world)}}}, '
+                        f'viewBounds = {{{box}}}, tiles = {{}}, bounds = {{}}, textures = {{}}, groundTextures = {{}}, water = {{}}, zones = {{{zone_labels(world)}}}, '
                         'worldBounds = {left = 51200/3, top = 51200/3, right = -51200/3, bottom = -51200/3}}\n')
         all_files = ["Terrain.lua", *files]
         xml = ['<Ui xmlns="http://www.blizzard.com/wow/ui/">']
