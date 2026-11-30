@@ -1087,7 +1087,7 @@ local function installOnMap(map, buttonAnchor, canvas)
     end
 
     local routeOverlay = addon.CreateRouteOverlay and addon.CreateRouteOverlay(viewer)
-    local zoneCard = addon.CreateZoneCard and addon.CreateZoneCard(viewer, viewer)
+    local zoneCard = addon.CreateZoneCard and addon.CreateZoneCard(viewer:GetAnnotationLayer(), viewer)
 
     local hideZoneLabels
     local pinLayer
@@ -1251,7 +1251,10 @@ local function installOnMap(map, buttonAnchor, canvas)
         end
 
         local hoverZoneID, hoverZoneName
-        local gx, gy = viewer.GetCursorMapPoint and viewer:GetCursorMapPoint()
+        local gx, gy
+        if viewer.GetCursorMapPoint then
+            gx, gy = viewer:GetCursorMapPoint()
+        end
         if gx and gy then
             if ZoneInfo then
                 hoverZoneID, hoverZoneName = ZoneInfo.FindZoneAtPoint(activeRegion, gx, gy, pinGridPosition)

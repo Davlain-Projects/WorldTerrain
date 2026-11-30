@@ -256,6 +256,13 @@ for _, line in ipairs(routeHost.lines) do
     if line:IsVisible() then visibleLines = visibleLines + 1 end
 end
 assert(visibleLines > 20, "route overlay should render flight and sailing segments")
+local projectWorldPoint = viewer.ProjectWorldPoint
+viewer.ProjectWorldPoint = function(_, x, y) return x * 800 + 40, y * 450 + 600 end
+routes:Draw()
+for _, line in ipairs(routeHost.lines) do
+    assert(not line:IsVisible(), "routes above the viewport must be clipped")
+end
+viewer.ProjectWorldPoint = projectWorldPoint
 routes:Clear()
 visibleLines = 0
 for _, line in ipairs(routeHost.lines) do

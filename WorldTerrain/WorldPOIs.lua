@@ -690,7 +690,10 @@ function addon.CreateRouteOverlay(viewer)
             return
         end
         local fade = math.min(1, math.max(0.25, (span - MIN_ROUTE_SPAN) / 6.5))
-        local viewW, viewH = viewer.GetSize and viewer:GetSize() or nil, nil
+        local viewW, viewH
+        if viewer.GetSize then
+            viewW, viewH = viewer:GetSize()
+        end
         local project = viewer.ProjectWorldPoint or viewer.ProjectMapPoint
         local playerMask = ZoneInfo.GetPlayerFactionMask()
         local showAllFactions = type(WorldTerrainSettings) == "table" and WorldTerrainSettings.showAllFactions == true
