@@ -30,8 +30,8 @@ ns.GetObjectModel = function(id)
     return models[id]
 end
 
-local function fixture(id, faces, radius)
-    ns.objectModels[id] = { faceCount = faces, kind = "wmo", radius = radius or 30 }
+local function fixture(id, faces, radius, kind)
+    ns.objectModels[id] = { faceCount = faces, kind = kind or "wmo", radius = radius or 30 }
     local model = {
         vertices = { 0,0,0, 10,0,0, 0,10,0 }, faces = {}, materials = string.rep("\1", faces),
         colors = { id }, blendModes = { "DISABLE" }, textureIDs = { 0 },
@@ -97,6 +97,74 @@ drawn, total = draw(6, 15.0, false, 40, false)
 assert(total == 0, "baseline hides scenery beyond span 12")
 drawn, total = draw(6, 15.0, false, 40, true)
 assert(total == 12, "high-detail keeps buildings visible out to span 18")
+
+-- High detail: buildings go first, and spare faces are shared with props.
+for id = 1, 3 do
+    fixture(id, 10, nil, "m2")
+    fixture(offset + id, 12, nil, "m2")
+end
+-- These buildings are small enough to score below the props in standard detail.
+for id = 4, 6 do
+    fixture(id, 10, 10)
+    fixture(offset + id, 14, 10)
+end
+drawn, total = draw(6, 0.5, false, 34, true)
+assert(total == 30 and drawn[4] == 10 and drawn[5] == 10 and drawn[6] == 10 and not drawn[1],
+    "props must not take the faces that buildings need")
+drawn, total = draw(6, 0.5, false, 55, true)
+assert(drawn[offset + 4] == 14 and drawn[offset + 5] == 14 and drawn[offset + 6] == 14 and not reads[offset + 1],
+    "buildings may use their share of the spare faces")
+drawn, total = draw(6, 0.5, false, 56, true)
+assert(drawn[offset + 4] == 14 and drawn[1] == 10 and not reads[offset + 1],
+    "building detail must leave room for props, and props must not be upgraded in a full view")
+drawn, total = draw(6, 0.5, false, 90, true)
+assert(total == 78 and drawn[offset + 1] == 12 and drawn[offset + 6] == 14, "a roomy view upgrades props as well")
+drawn, total = draw(6, 0.5, false, 25)
+assert(total == 20 and drawn[1] == 10 and drawn[2] == 10 and not drawn[4], "standard detail keeps its original order")
+
+-- Buildings that could use every face still leave a share for props.
+for id = 4, 6 do
+    fixture(id, 33, 10)
+    ns.objectModels[offset + id] = nil
+end
+do
+    drawn, total = draw(6, 0.5, false, 100, true)
+    local buildings = (drawn[4] and 1 or 0) + (drawn[5] and 1 or 0) + (drawn[6] and 1 or 0)
+    assert(buildings == 2 and total <= 100, "a crowded city must leave faces for props")
+    for id = 1, 3 do
+        assert(drawn[id] or drawn[offset + id], "upgrading a prop must not push another out")
+    end
+end
+
+-- Without a cost bonus, buildings go first only in a still view.
+for id = 1, 3 do
+    fixture(id, 100, nil, "m2")
+    fixture(id + 3, 300, 10)
+    ns.objectModels[offset + id], ns.objectModels[offset + id + 3] = nil, nil
+end
+drawn, total = draw(6, 0.5, false, 500, true)
+assert(total == 500 and (drawn[4] or drawn[5] or drawn[6]) == 300, "a still view must draw a building first")
+drawn, total = draw(6, 0.5, true, 500, true)
+assert(total == 300 and drawn[1] == 100 and drawn[2] == 100 and drawn[3] == 100,
+    "dragging must keep props in their ranked order")
+
+-- A cheap large building can go ahead of a nearer expensive one, only in high detail.
+fixture(1, 600)
+fixture(2, 30)
+ns.objectModels[offset + 1], ns.objectModels[offset + 2] = nil, nil
+drawn = draw(2, 0.5, false, 610, true)
+assert(drawn[2] == 30 and not drawn[1], "faces should go to the building that shows more for its cost")
+drawn = draw(2, 0.5, false, 610)
+assert(drawn[1] == 600 and not drawn[2], "standard detail must keep its original priority")
+-- For the same number of faces, the larger building shows more of the city.
+fixture(1, 300)
+fixture(2, 300, 300)
+drawn = draw(2, 0.5, false, 310, true)
+assert(drawn[2] == 300 and not drawn[1], "priority must consider the size gained for each face")
+for id = 1, 6 do
+    fixture(id, 2)
+    fixture(offset + id, 3)
+end
 
 fixture(offset + 1, 10)
 drawn, total = draw(1, 0.5, false, 12)

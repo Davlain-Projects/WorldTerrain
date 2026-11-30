@@ -681,6 +681,91 @@ local fractionalExpected = 265 + 0.25 * math.cos(math.rad(62)) * expectedScale /
 assert(fractionalY and math.abs(fractionalY - fractionalExpected) < 1e-5,
     "fractional heights must stay in the same physical coordinates as map points")
 
+-- Switching views must keep the same place in the middle of the window.
+do
+    local slope = ns.CreateViewer(CreateFrame("Frame"))
+    local function redraw() slope.scripts.OnUpdate(slope, 1 / 20) end
+    local function pan(button, dx, dy)
+        mouseX, mouseY, mouseButton = 440, 265, button
+        slope.scripts.OnMouseDown(slope, button)
+        mouseX, mouseY = 440 + dx, 265 + dy
+        slope.scripts.OnUpdate(slope, 1 / 20)
+        mouseButton = nil
+        slope.scripts.OnMouseUp(slope, button)
+        redraw()
+    end
+    assert(slope:SetTerrain("sharedSlope", 14.4 / 64, 21.5 / 64, 0.3))
+    slope:Rotate(0, math.rad(-30))
+    redraw()
+
+    slope:SetViewMode("2d")
+    redraw()
+    pan("LeftButton", -900, 0)
+    local x, y = slope:GetViewCenter()
+    slope:SetViewMode("3d")
+    redraw()
+    local screenX, screenY = slope:ProjectMapPoint(x, y)
+    assert(screenX and math.abs(screenX - 440) < 0.5 and math.abs(screenY - 265) < 0.5,
+        "the place centered in 2D must stay centered in 3D")
+
+    pan("RightButton", 700, 0)
+    local pickedX, pickedY = slope:PickMapPoint(440, 265)
+    assert(pickedX, "the tilted view must show terrain in its center")
+    slope:SetViewMode("2d")
+    redraw()
+    x, y = slope:GetViewCenter()
+    assert(math.abs(x - pickedX) < 1e-5 and math.abs(y - pickedY) < 1e-5,
+        "the place centered in 3D must stay centered in 2D")
+    slope:SetViewMode("3d")
+    redraw()
+    local backX, backY = slope:PickMapPoint(440, 265)
+    assert(math.abs(backX - pickedX) < 1e-5 and math.abs(backY - pickedY) < 1e-5,
+        "returning to 3D without moving must restore the same view")
+end
+
+-- Rendered city images follow the real camera and stay below pins.
+do
+    local savedCreate, layer = CreateFrame
+    local savedClear = methods.ClearAllPoints
+    function methods:ClearAllPoints() end
+    function methods:AddMaskTexture(mask) self.cityMask = mask end
+    function methods:CreateMaskTexture()
+        layer = { holder = self }
+        return setmetatable({}, { __index = function() return function() return true end end })
+    end
+    ns.cityViews = { { name = "fixture", region = "sharedSlope", x = 14.9, y = 21.5, height = -20,
+        width = 780, tall = 450, radius = 325, pitch = 35, directions = 16 } }
+    assert(loadfile("WorldTerrain/CityViews.lua"))("WorldTerrain", ns)
+    local cityViewer = ns.CreateViewer(CreateFrame("Frame"))
+    local function redraw() cityViewer.scripts.OnUpdate(cityViewer, 1 / 20) end
+    assert(cityViewer:SetTerrain("sharedSlope", 15 / 64, 21.5 / 64, 1))
+    cityViewer:Rotate(0.5, 0)
+    redraw()
+    local yaw, pitch = cityViewer:GetCameraOrientation()
+    assert(math.abs(yaw - math.pi / 8) < 1e-6 and math.abs(pitch - math.rad(35)) < 1e-6,
+        "a still camera near a city must use the nearest rendered direction")
+    assert(layer and layer.holder.level > 12288 / 64 and layer.holder.level < cityViewer.overlayLevel - 10,
+        "city images must be above every face and below the HUD")
+
+    mouseX, mouseY, mouseButton = 440, 265, "LeftButton"
+    cityViewer.scripts.OnMouseDown(cityViewer, "LeftButton")
+    mouseX = 470
+    cityViewer.scripts.OnUpdate(cityViewer, 1 / 20)
+    local turning = cityViewer:GetCameraOrientation()
+    assert(math.abs(turning - (yaw - 0.24)) < 1e-6, "dragging must turn freely")
+    mouseButton = nil
+    cityViewer.scripts.OnMouseUp(cityViewer, "LeftButton")
+    redraw()
+    local released = cityViewer:GetCameraOrientation()
+    assert(math.abs(released) < 1e-6, "releasing must snap to the nearest direction")
+    cityViewer:SetViewMode("2d")
+    redraw()
+    assert(select(2, cityViewer:GetCameraOrientation()) == math.pi / 2, "city images must not affect the 2D view")
+    ns.cityViews, ns.SnapCityView, ns.DrawCityView, ns.HideCityView, ns.ReleaseCityView = nil, nil, nil, nil, nil
+    methods.CreateMaskTexture, methods.AddMaskTexture, methods.ClearAllPoints = nil, nil, savedClear
+    CreateFrame = savedCreate
+end
+
 -- 2D / 3D autonomous camera mode, AlignNorth, PickMapPoint, and ProjectWorldPoint
 assert(viewer:SetTerrain("sharedSlope", 15 / 64, centerY, 0.65))
 viewer:Rotate(0.4, -0.25)

@@ -97,6 +97,15 @@ python tools/pack_objects.py --placements "$BUILD/placements" --models "$BUILD/m
 # List every native zone map piece for the 2D view.
 python tools/build_map_overlays.py "$CLIENT" "$CASC_LIB" "$ADDON/MapOverlays.lua"
 
+# Optional: render detailed city views with Blender 4.5 (BLENDER is its executable).
+# Without them, only the placeholder command below these comments is needed.
+#   python tools/city_views.py export "$CLIENT" "$CASC_LIB" "$BUILD/terrain" "$BUILD/unsplit" "$BUILD/scenery-originals" theramore "$BUILD/city-scenes/theramore"
+#   "$BLENDER" -b --factory-startup --python-exit-code 1 -P tools/render_city_views.py -- "$BUILD/city-scenes/theramore" --samples 128
+#   python tools/city_views.py pack "$BUILD/city-scenes/theramore" --addon "$ADDON"
+# "$BUILD/unsplit" is the --merge-indexes output from before --split-cities.
+test -f "$ADDON/CityViewData.lua" || printf '%s
+' '-- No rendered city views.' > "$ADDON/CityViewData.lua"
+
 # Supply a loadable placeholder when building without optional display ID hints.
 test -f "$ADDON/NPCProfiles.lua" || printf '%s\n' '-- Use native creature models.' > "$ADDON/NPCProfiles.lua"
 python tools/package_addon.py "$BUILD/WorldTerrain.zip" --addon "$ADDON"
@@ -114,7 +123,7 @@ After installing the Python dependencies and Lua 5.1, run the tests from the rep
 python -m pip install 'fast-simplification==0.2.0'
 export WORLD_TERRAIN_LUA="$(command -v lua5.1)"
 python -m unittest discover -s tests -p 'test_*.py'
-for test_name in atlas guides npc_models painted_map pins questie scene_lod snet viewer zone_data; do
+for test_name in atlas city_views guides npc_models painted_map pins questie scene_lod snet viewer zone_data; do
     "$WORLD_TERRAIN_LUA" "tests/test_${test_name}.lua"
 done
 ```

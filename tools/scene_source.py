@@ -30,6 +30,15 @@ def placement_records(tag, payload):
         yield (*record[:2], "wmo" if wmo else "m2", *record[2:8], scale)
 
 
+# City blocks: share of the surface to keep and the budgets to try, in order.
+BLOCK_SURFACE = 0.8
+BLOCK_BUDGETS = (420, 520, 650, 780)
+# Landmarks: minimum size in yards, sparse face count and finer face limit.
+LANDMARK_EXTENT = 150.0
+LANDMARK_SPARSE = 400
+LANDMARK_FACES = 1200
+
+
 def index_objects(cache, dest, read):
     dest.mkdir(parents=True, exist_ok=True)
     totals = {"m2": Counter(), "wmo": Counter()}
@@ -101,6 +110,7 @@ def m2_mesh(data, read):
     mode_count, mode_offset = struct.unpack_from("<II", h, 112)
     render_flags = np.frombuffer(h, "<u2", mode_count * 2, mode_offset).reshape(-1, 2)
     modes = np.full(len(tris), 2, dtype=np.uint8)
+    effects = np.zeros(len(tris), dtype=bool)
     for batch in range(batch_count):
         pos = batch_offset + batch*24
         section = struct.unpack_from("<H", s, pos+4)[0]
@@ -110,10 +120,17 @@ def m2_mesh(data, read):
         _, level, _, _, first, length = struct.unpack_from("<6H", s, subset_offset+section*48)
         first += level << 16
         selected = slice(first//3, (first+length)//3)
-        surfaces[selected] = tex_ids[lookup[combo]]
         material_index = struct.unpack_from("<H", s, pos+10)[0]
-        if material_index < len(render_flags):
-            modes[selected] = min(int(render_flags[material_index, 1]), 2)
+        mode = int(render_flags[material_index, 1]) if material_index < len(render_flags) else 2
+        if mode > 2:
+            # Additive and modulated layers are light effects. Their dark
+            # background would turn into a solid black surface.
+            effects[selected] |= surfaces[selected] == 0
+            continue
+        surfaces[selected] = tex_ids[lookup[combo]]
+        modes[selected] = mode
+        effects[selected] = False
+    tris, surfaces, modes = tris[~effects], surfaces[~effects], modes[~effects]
     return coords, tris, uv[tris], surfaces, modes
 
 
@@ -173,7 +190,37 @@ def _select_wmo_files(root, groups, flags, occluder, read):
     return gfid[:groups], False
 
 
-def wmo_mesh(data, read):
+def _refine_landmarks(root, groups, files, read):
+    """Use a finer authored LOD for large groups that the chosen city LOD barely models.
+
+    Stormwind Keep, for example, spans 300 yards with fewer than 300 triangles.
+    """
+    gfid = np.frombuffer(root["GFID"], "<u4")
+    lods = [gfid[start:start + groups] for start in range(0, len(gfid), groups)]
+    chosen = next((i for i, lod in enumerate(lods) if np.array_equal(lod, files)), 0)
+    boxes = np.frombuffer(root["MOGI"], "<f4").reshape(-1, 8)
+    extents = (boxes[:, 4:7] - boxes[:, 1:4]).max(axis=1)
+
+    def triangles(file_id):
+        try:
+            group = dict(chunks(read(int(file_id))))["MOGP"]
+            return next((len(body) // 6 for tag, body in chunks(group[68:]) if tag == "MOVI"), 0)
+        except (KeyError, OSError, ValueError):
+            return 0
+
+    refined = files.copy()
+    for group in np.flatnonzero((files > 0) & (extents[:groups] >= LANDMARK_EXTENT)):
+        current = triangles(files[group])
+        if not 0 < current < LANDMARK_SPARSE:
+            continue
+        for lod in lods[1:chosen]:
+            if lod[group] and current < triangles(lod[group]) <= LANDMARK_FACES:
+                refined[group] = lod[group]
+                break
+    return refined
+
+
+def wmo_mesh(data, read, *, landmarks=False):
     root = dict(chunks(data))
     groups = struct.unpack_from("<I", root["MOHD"], 4)[0]
     momt = np.frombuffer(root["MOMT"], "<u4").reshape(-1, 16)
@@ -189,6 +236,8 @@ def wmo_mesh(data, read):
             if not occluder[gi] and _group_name(mogn, int(mogi[gi, 7])).lower() == "antiportal":
                 occluder[gi] = True
     files, is_baked_lod = _select_wmo_files(root, groups, flags, occluder, read)
+    if landmarks and is_baked_lod:
+        files = _refine_landmarks(root, groups, files, read)
     strict_exterior = (~occluder) & (((flags & 0x8) != 0) | ((flags & 0x2000) == 0))
     has_any_ext = strict_exterior.any()
     vertices, triangles, uv_faces, tex_ids, modes = [], [], [], [], []
@@ -243,12 +292,12 @@ def wmo_mesh(data, read):
         return tuple(np.concatenate(v) for v in (vertices, triangles, uv_faces, tex_ids, modes))
 
 
-def split_giant_wmo(raw, cell_size=155.0):
-    """Split a giant city WMO into recentered spatial blocks for frustum culling."""
+def split_giant_wmo(raw, cell_size=155.0, minimum=1500):
+    """Split a giant city WMO into keyed, recentered spatial blocks for frustum culling."""
     if raw is None:
         return []
     vertices, triangles, uv_faces, tex_ids, modes = raw
-    if len(triangles) < 3000 or float(np.ptp(vertices, axis=0).max()) < 250.0:
+    if len(triangles) < minimum or float(np.ptp(vertices, axis=0).max()) < 250.0:
         return []
     centers = vertices[triangles].mean(axis=1)
     keys = np.column_stack((
@@ -269,8 +318,36 @@ def split_giant_wmo(raw, cell_size=155.0):
         origin = sub_v.mean(axis=0).astype(np.float32)
         sub_v -= origin
         sub_t = remap.reshape(-1, 3).astype(np.int32)
-        blocks.append((origin, (sub_v, sub_t, uv_faces[mask], tex_ids[mask], modes[mask])))
+        blocks.append((tuple(int(v) for v in uniq[idx]), origin,
+                       (sub_v, sub_t, uv_faces[mask], tex_ids[mask], modes[mask])))
     return blocks
+
+
+def surface_area(vertices, triangles):
+    corners = np.asarray(vertices, dtype=np.float64)[triangles]
+    return float(np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1).sum() / 2)
+
+
+def reduce_city_block(raw, reduce):
+    """Use the smallest budget that keeps most of the surface.
+
+    Reduction drops whole disconnected parts, such as houses, when the budget
+    is too small. If the goal is out of reach, do not pay for tiny gains.
+    """
+    count = len(raw[1])
+    original = surface_area(raw[0], raw[1])
+    first = int(np.clip(count * 0.35, 110, 320))
+    results = []
+    for budget in (first, *(value for value in BLOCK_BUDGETS if value > first)):
+        mesh = reduce(raw, budget)
+        if mesh is None:
+            return None
+        kept = surface_area(mesh["vertices"], mesh["triangles"]) / original if original else 1
+        results.append((kept, mesh))
+        if kept >= BLOCK_SURFACE or budget >= count:
+            break
+    target = min(BLOCK_SURFACE, 0.95 * max(kept for kept, _ in results))
+    return next(mesh for kept, mesh in results if kept >= target)
 
 
 def reduce_mesh(raw, kind, tint, *, near=False, diagnostics=None, budget_override=None):
@@ -378,26 +455,39 @@ def split_cities(args, read, cell_size=155.0):
         if file_id >= 3_000_000_000:
             continue
         try:
-            raw = wmo_mesh(read(file_id), read)
+            data = read(file_id)
+            raw = wmo_mesh(data, read)
+            blocks = split_giant_wmo(raw, cell_size=cell_size)
+            fine = wmo_mesh(data, read, landmarks=True) if blocks and near_dest is not None else None
         except (KeyError, OSError, ValueError, IndexError, struct.error):
             continue
-        blocks = split_giant_wmo(raw, cell_size=cell_size)
         if not blocks:
             continue
+        detailed = {key: (origin, block) for key, origin, block in
+                    split_giant_wmo(fine, cell_size=cell_size, minimum=0)} if fine is not None else {}
         entries = []
-        for origin, sub_raw in blocks:
+        for key, origin, sub_raw in blocks:
             raw_n = len(sub_raw[1])
-            base_b = int(np.clip(raw_n * 0.35, 110, 320))
-            near_b = int(np.clip(raw_n * 0.72, 260, 780))
-            base_m = reduce_mesh(sub_raw, "wmo", tint, budget_override=base_b)
+            base_m = reduce_city_block(
+                sub_raw, lambda block, budget: reduce_mesh(block, "wmo", tint, budget_override=budget))
             if base_m is None:
                 continue
             syn_id = next_id
             next_id += 1
             save_model(wmo_dest / f"{syn_id}.npz", base_m)
-            if near_dest is not None and raw_n > base_b * 1.2:
-                near_m = reduce_mesh(sub_raw, "wmo", tint, budget_override=near_b)
-                if near_m is not None and len(near_m["triangles"]) > len(base_m["triangles"]):
+            if near_dest is not None:
+                near_origin, near_raw = detailed.get(key, (origin, sub_raw))
+                near_b = int(np.clip(raw_n * 0.72, 260, 780))
+                if len(near_raw[1]) > raw_n:
+                    # Keep the authored landmark whole, around the base block's origin.
+                    near_b = 780
+                    near_raw = (near_raw[0] + (near_origin - origin), *near_raw[1:])
+                else:
+                    near_raw = sub_raw
+                base_n = len(base_m["triangles"])
+                near_m = reduce_mesh(near_raw, "wmo", tint, budget_override=near_b) \
+                    if min(len(near_raw[1]), near_b) >= base_n * 1.2 else None
+                if near_m is not None and len(near_m["triangles"]) > base_n:
                     save_model(near_dest / f"{syn_id}.npz", near_m)
             entries.append((syn_id, origin))
         if entries:

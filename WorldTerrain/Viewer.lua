@@ -1190,6 +1190,10 @@ local function releaseHiddenMaterials(state)
         if state.frame:IsVisible() then
             return
         end
+        if ns.ReleaseCityView then
+            ns.ReleaseCityView(state)
+            state.dirty = true
+        end
         for index, material in ipairs(state.materials) do
             if material.fileID then
                 useSolidTexture(state.textures[index], material)
@@ -1292,6 +1296,9 @@ local function refreshMesh(state)
     if state.terrain then
         camera.halfWidth, camera.halfHeight = width / 2, height / 2
         camera.scale = min(width, height * 1.65) / camera.span
+        if ns.SnapCityView then
+            ns.SnapCityView(state)
+        end
         camera.sinYaw, camera.cosYaw = sin(camera.yaw), cos(camera.yaw)
         camera.sinPitch, camera.cosPitch = sin(camera.pitch), cos(camera.pitch)
         local usePainted2D = state.viewMode == "2d" and ns.RenderPainted2D ~= nil
@@ -1316,6 +1323,13 @@ local function refreshMesh(state)
         end
     end
     drawFaces(state)
+    if ns.DrawCityView then
+        if state.terrain and not rendered2D then
+            ns.DrawCityView(state)
+        else
+            ns.HideCityView(state)
+        end
+    end
     updateCompass(state)
     updateMarker(state)
     if frame.OnViewChanged then
@@ -1506,7 +1520,9 @@ function ns.CreateViewer(parent)
 
     local hud = CreateFrame("Frame", nil, frame)
     hud:SetAllPoints()
-    hud:SetFrameLevel(frame:GetFrameLevel() + STILL_MAX_FACES / FACES_PER_FRAME + 1)
+    -- City images go above every frame that can hold faces, and the HUD above them.
+    local cityLevel = frame:GetFrameLevel() + STILL_MAX_FACES / FACES_PER_FRAME + 1
+    hud:SetFrameLevel(cityLevel + 1)
     -- Panels on the map must stay above every frame that can hold faces.
     frame.overlayLevel = hud:GetFrameLevel() + 10
 
@@ -1555,6 +1571,7 @@ function ns.CreateViewer(parent)
     local state = {
         frame = frame,
         hud = hud,
+        cityLevel = cityLevel,
         compass = compass,
         compassNeedle = compassNeedle,
         compassHasArt = compassHasArt,
@@ -1650,6 +1667,17 @@ function ns.CreateViewer(parent)
         local camera = state.camera
         if normalized == "2d" then
             if state.terrain then
+                -- Keep the place in the middle of the tilted view, which can
+                -- be higher or lower than the camera's reference height.
+                if camera.scale and not state.dirty then
+                    local height = heightUnderCursor(state, camera.halfWidth, camera.halfHeight, true)
+                    if height then
+                        camera.x, camera.y = unproject(camera, camera.halfWidth, camera.halfHeight, height)
+                        camera.height = height
+                        clampCenter(camera, state.terrain)
+                    end
+                end
+                state.flatX, state.flatY = camera.x, camera.y
                 state.saved3DYaw = camera.yaw or 0
                 state.saved3DPitch = camera.pitch or DEFAULT_PITCH
                 camera.yaw = 0
@@ -1658,6 +1686,9 @@ function ns.CreateViewer(parent)
             end
         else
             if state.terrain then
+                if camera.x ~= state.flatX or camera.y ~= state.flatY then
+                    camera.height = getHeightAt(state.terrain, camera.x, camera.y) or camera.height
+                end
                 camera.yaw = state.saved3DYaw or 0
                 local pitch = state.saved3DPitch or DEFAULT_PITCH
                 if pitch >= MAX_PITCH - 0.05 then
@@ -1733,6 +1764,10 @@ function ns.CreateViewer(parent)
             state.objectsEnabled = enabled
             state.dirty = true
         end
+    end
+
+    function frame:Redraw()
+        state.dirty = true
     end
 
     function frame:SetHighDetail(enabled)

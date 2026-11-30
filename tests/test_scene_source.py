@@ -5,7 +5,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import numpy as np
-from scene_source import project_uvs, placement_records, m2_mesh
+from scene_source import (_refine_landmarks, m2_mesh, placement_records, project_uvs, reduce_city_block,
+                          split_giant_wmo)
 
 
 class SceneFormatTest(unittest.TestCase):
@@ -35,6 +36,111 @@ class SceneFormatTest(unittest.TestCase):
         result = m2_mesh(model, lambda _: bytes(skin))
         np.testing.assert_array_equal(result[3], [17])
         np.testing.assert_array_equal(result[4], [1])
+
+    def test_m2_light_effects_are_not_drawn_as_solid_surfaces(self):
+        def outer(tag, payload):
+            return tag + struct.pack("<I", len(payload)) + payload
+
+        def model(batches):
+            """Two triangles, one section each. Batches are (section, blend mode, texture index)."""
+            raw = bytearray(1024)
+            raw[:4] = b"MD20"
+            struct.pack_into("<II", raw, 60, 6, 196)
+            struct.pack_into("<II", raw, 112, len(batches), 600)
+            for index, (_, mode, _) in enumerate(batches):
+                struct.pack_into("<HH", raw, 600 + 4*index, 0, mode)
+            struct.pack_into("<II", raw, 128, 2, 700)
+            struct.pack_into("<HH", raw, 700, 0, 1)
+            skin = bytearray(400)
+            skin[:4] = b"SKIN"
+            for field, size, offset in ((4, 6, 48), (12, 6, 60), (28, 2, 72), (36, len(batches), 200)):
+                struct.pack_into("<II", skin, field, size, offset)
+            struct.pack_into("<6H", skin, 48, *range(6))
+            struct.pack_into("<6H", skin, 60, *range(6))
+            for section in (0, 1):
+                struct.pack_into("<6H", skin, 72 + 48*section, 0, 0, 0, 3, 3*section, 3)
+            for index, (section, _, texture) in enumerate(batches):
+                struct.pack_into("<H", skin, 200 + 24*index + 4, section)
+                struct.pack_into("<H", skin, 200 + 24*index + 10, index)
+                struct.pack_into("<3H", skin, 200 + 24*index + 12, 0, 1, texture)
+            data = outer(b"MD21", raw) + outer(b"SFID", struct.pack("<I", 5)) + outer(b"TXID", struct.pack("<2I", 17, 18))
+            return m2_mesh(data, lambda _: bytes(skin))
+
+        lamp = model([(0, 0, 0), (1, 4, 1)])
+        self.assertEqual((len(lamp[1]), lamp[3].tolist(), lamp[4].tolist()), (1, [17], [0]))
+        self.assertEqual(lamp[2].shape, (1, 3, 2))
+        # A glow over a solid part must not replace it, in either order.
+        for batches in ([(0, 1, 0), (0, 4, 1), (1, 2, 0)], [(0, 4, 1), (0, 1, 0), (1, 2, 0)]):
+            result = model(batches)
+            self.assertEqual((result[3].tolist(), result[4].tolist()), ([17, 17], [1, 2]))
+        self.assertEqual(len(model([(0, 4, 0), (1, 7, 1)])[1]), 0)
+
+    def test_long_building_is_split_below_the_city_size(self):
+        def building(faces, length):
+            x = np.linspace(0, length, faces)
+            vertices = np.stack([np.column_stack((x + dx, np.full(faces, y), np.zeros(faces)))
+                                 for dx, y in ((0, 0), (0, 1), (1, 0))], axis=1).reshape(-1, 3).astype("f4")
+            return (vertices, np.arange(3*faces).reshape(-1, 3), np.zeros((faces, 3, 2)),
+                    np.zeros(faces, "<u4"), np.zeros(faces, "u1"))
+
+        self.assertEqual(len(split_giant_wmo(building(2181, 446))), 3)
+        self.assertEqual(split_giant_wmo(building(1400, 446)), [])
+        self.assertEqual(split_giant_wmo(building(2181, 200)), [])
+
+    def test_city_block_uses_the_smallest_budget_that_keeps_its_surface(self):
+        def flat(count):
+            vertices = np.array([[i, y, 0] for i in range(count) for y in (0, 1)] + [[count, 0, 0]], dtype=float)
+            return vertices, np.array([[2*i, 2*i + 1, 2*i + 2] for i in range(count)])
+
+        raw = (*flat(1556), None, None, None)
+
+        def reducer(shares):
+            tried = []
+
+            def reduce(block, budget):
+                tried.append(budget)
+                vertices, triangles = flat(int(1556 * shares[budget]))
+                return dict(vertices=vertices, triangles=triangles, budget=budget)
+
+            return reduce, tried
+
+        reduce, tried = reducer({320: 0.45, 420: 0.6, 520: 0.82, 650: 0.9, 780: 0.96})
+        self.assertEqual(reduce_city_block(raw, reduce)["budget"], 520)
+        self.assertEqual(tried, [320, 420, 520])
+        reduce, tried = reducer({320: 0.5, 420: 0.69, 520: 0.7, 650: 0.7, 780: 0.71})
+        self.assertEqual(reduce_city_block(raw, reduce)["budget"], 420)
+        self.assertEqual(tried, [320, 420, 520, 650, 780])
+
+    def test_split_blocks_are_keyed_and_keep_world_positions(self):
+        vertices, triangles = [], []
+        for cell in range(3):
+            for i in range(20):
+                start = len(vertices)
+                vertices += [[cell*200 + i, 10, 5], [cell*200 + i, 12, 5], [cell*200 + i + 1, 10, 5]]
+                triangles.append([start, start + 1, start + 2])
+        raw = (np.array(vertices, "f4"), np.array(triangles), np.zeros((60, 3, 2)), np.arange(60), np.zeros(60, "u1"))
+        self.assertEqual(split_giant_wmo(raw), [])
+        blocks = split_giant_wmo(raw, minimum=0)
+        self.assertEqual([key for key, _, _ in blocks], [(0, 0), (1, 0), (2, 0)])
+        for index, (_, origin, block) in enumerate(blocks):
+            np.testing.assert_allclose((block[0] + origin)[block[1]], raw[0][raw[1][index*20:(index + 1)*20]], atol=1e-3)
+
+    def test_sparse_landmark_uses_a_finer_authored_lod(self):
+        def chunk(tag, body):
+            return tag[::-1].encode() + struct.pack("<I", len(body)) + body
+
+        def group(faces):
+            return chunk("MOGP", bytes(68) + chunk("MOVI", bytes(faces * 6)))
+
+        # Rows: LOD 0 to 3. Columns: sparse landmark, small part, detailed district, landmark without a fit.
+        counts = [[9000, 800, 9000, 9000], [1047, 700, 8000, 5000], [547, 600, 6000, 3000], [283, 40, 2000, 100]]
+        files = {1 + 4*row + column: group(faces) for row, values in enumerate(counts)
+                 for column, faces in enumerate(values)}
+        boxes = np.zeros((4, 8), "<f4")
+        boxes[:, 4] = [300, 60, 300, 300]
+        root = {"GFID": np.arange(1, 17, dtype="<u4").tobytes(), "MOGI": boxes.tobytes()}
+        refined = _refine_landmarks(root, 4, np.arange(13, 17, dtype="<u4"), files.__getitem__)
+        self.assertEqual(refined.tolist(), [5, 14, 15, 16])
 
     def test_native_building_scale_flag(self):
         payload = struct.pack("<II6f6f4H", 498, 42, 100, 7, 122, 0, 90, 0, *([0]*6), 8,0,0,0)

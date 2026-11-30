@@ -35,6 +35,7 @@ local text = spanish and {
         services = "Servicios de ciudad (Questie)",
         npcs = "NPC observados",
         npcModels = "PNJ en 3D",
+        cityViews = "Vistas detalladas de ciudades",
         guides = "Guías",
         dungeons = "Mazmorras y bandas",
         flights = "Maestros de vuelo",
@@ -110,6 +111,7 @@ local text = spanish and {
         services = "City services (Questie)",
         npcs = "Observed NPCs",
         npcModels = "3D NPCs",
+        cityViews = "Detailed city views",
         guides = "Guides",
         dungeons = "Dungeons & Raids",
         flights = "Flight Masters",
@@ -1180,6 +1182,12 @@ local function installOnMap(map, buttonAnchor, canvas)
                 end
                 if viewer.SetHighDetail then
                     menu:CreateCheckbox(text.filters.highDetail, highDetailEnabled, toggleHighDetail)
+                end
+                if addon.cityViews and viewer.Redraw then
+                    menu:CreateCheckbox(text.filters.cityViews, addon.IsPinLayerEnabled, function(key)
+                        addon.TogglePinLayer(key)
+                        viewer:Redraw()
+                    end, "cityViews")
                 end
                 for _, key in ipairs({ "zoneLevels", "labels", "zoneCard" }) do
                     if key ~= "zoneCard" or zoneCard then
