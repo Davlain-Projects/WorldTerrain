@@ -104,10 +104,10 @@ end
 local function planNearModels(candidates, camera, budget, highDetail)
     local models = ns.objectModels
     local pixelScale = camera.scale / TILE_YARDS
-    local wmoMin = highDetail and 34 or 48
-    local propMin = highDetail and 22 or 32
-    local maxNear = highDetail and 10 or MAX_NEAR_OBJECTS
-    local reserveShare = highDetail and 0.55 or 0.4
+    local wmoMin = highDetail and 28 or 48
+    local propMin = highDetail and 20 or 32
+    local maxNear = highDetail and 14 or MAX_NEAR_OBJECTS
+    local reserveShare = highDetail and 0.60 or 0.4
     local hasUpgrade
     for _, candidate in ipairs(candidates) do
         local base = models[candidate.id]
@@ -254,9 +254,9 @@ function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dr
     for index = #scene.candidates, 1, -1 do
         scene.candidates[index] = nil
     end
-    local candidateLimit = dragging and (highDetail and 36 or 24) or (highDetail and 76 or 44)
+    local candidateLimit = dragging and (highDetail and 42 or 24) or (highDetail and 96 or 44)
     scanPlacements(scene, camera, left, top, right, bottom, tiles, candidateLimit, project, highDetail)
-    local nearSpan = highDetail and 3.5 or NEAR_MODEL_SPAN
+    local nearSpan = highDetail and 4.0 or NEAR_MODEL_SPAN
     if not dragging and camera.span <= nearSpan then
         planNearModels(scene.candidates, camera, budget, highDetail)
     end
@@ -268,7 +268,9 @@ function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dr
         end
         -- Preserve complete silhouettes when nearing the shared draw limit.
         if model and #model.faces / 3 <= budget - count then
-            local footprint = ns.objectModels[candidate.id].kind == "wmo" and putFootprint
+            local baseInfo = ns.objectModels[candidate.id]
+            local footprint = baseInfo.kind == "wmo"
+                and (baseInfo.radius * candidate.scale <= 90) and putFootprint
             count = placeModel(scene.points, candidate, model, camera, project, putFace, budget, count, footprint)
         end
     end

@@ -24,6 +24,8 @@ def package(destination, addon=ROOT):
             if not ids:
                 raise ValueError("Empty scenery material catalog")
             paths.extend(addon / "SceneryMaterials" / (file_id + ".blp") for file_id in ids)
+            opaque = re.findall(r'^    \[(\d+)\] = "o",$', path.read_text(), re.MULTILINE)
+            paths.extend(addon / "SceneryMaterials" / (file_id + "o.blp") for file_id in opaque)
         if path.name == "MaterialFiles.lua":
             ids = re.findall(r"^    \[(\d+)\] = true,$", path.read_text(), re.MULTILINE)
             if not ids:

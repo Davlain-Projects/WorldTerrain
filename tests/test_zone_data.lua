@@ -264,7 +264,9 @@ end
 assert(visibleLines == 0, "route overlay Clear() must hide all lines")
 
 -- 6. Floating ZoneCard populates, focuses dungeon on click, and collapses/expands
+viewer.overlayLevel = 150
 local card = addon.CreateZoneCard(hud, viewer)
+assert(card.frame:GetFrameLevel() == 150, "the zone card must use the viewer's overlay level")
 assert(card and card.frame)
 card:SetZone(azeroth, 1436)
 assert(card.frame:IsVisible(), "zone card should show for Westfall")

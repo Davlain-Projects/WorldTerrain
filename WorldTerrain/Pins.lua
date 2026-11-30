@@ -15,6 +15,7 @@ local ART = {
     start = { "!", 1, 0.88, 0.50, 36, "quests", atlas = "QuestNormal" },
     ["end"] = { "?", 1, 0.92, 0.62, 64, "quests", atlas = "UI-QuestPoi-QuestBangTurnIn", medallion = true },
     npc = { "•", 0.83, 0.90, 0.77, 12, "npcs", texture = [[Interface\Minimap\Tracking\Target]] },
+    service = { "S", 0.96, 0.88, 0.56, 26, "services", texture = [[Interface\Minimap\Tracking\Innkeeper]] },
     route = { "›", 0.74, 0.88, 1, 74, "guides", atlas = "Waypoint-MapPin-Untracked" },
     dungeon = { "D", 0.48, 0.79, 1.00, 44, "dungeons", texture = MEDIA_PATH .. "pin_dungeon.tga" },
     raid = { "B", 0.40, 0.92, 0.60, 48, "dungeons", texture = MEDIA_PATH .. "pin_raid.tga" },

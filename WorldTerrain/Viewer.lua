@@ -11,14 +11,17 @@ local MAX_PITCH = math.pi / 2
 local MAX_FACES = 2 * WORLD_TILES * WORLD_TILES
 local DETAIL_TARGET = 3000
 local DRAG_TARGET = 1152
-local HIGH_DETAIL_TARGET = 4400
+local HIGH_DETAIL_TARGET = 3600
 local HIGH_DRAG_TARGET = 1600
 local MAX_SCENERY_FACES = 2400
 local DRAG_SCENERY_FACES = 1850
-local HIGH_SCENERY_FACES = 4000
-local HIGH_DRAG_SCENERY_FACES = 2400
+local HIGH_SCENERY_FACES = 4600
+-- A still 3D view can show a whole city. Dragging keeps the smaller limits.
+local STILL_MAX_FACES = 12288
+local STILL_SCENERY_FACES = 8500
+local HIGH_DRAG_SCENERY_FACES = 2600
 local MAX_GROUND_OVERLAYS = 1000
-local HIGH_GROUND_OVERLAYS = 1600
+local HIGH_GROUND_OVERLAYS = 1400
 local FOOTPRINT_PADDING = 0.015
 local FOOTPRINT_FEATHER = 0.036
 local FOOTPRINT_RADIUS = FOOTPRINT_PADDING + FOOTPRINT_FEATHER
@@ -26,9 +29,9 @@ local GROUND_START_PIXELS_PER_YARD = 0.55
 local GROUND_FULL_PIXELS_PER_YARD = 1.12
 local HIGH_GROUND_START_PIXELS_PER_YARD = 0.38
 local MAX_DETAIL_OVERLAYS = 2600
-local DRAG_DETAIL_OVERLAYS = 760
-local HIGH_DETAIL_OVERLAYS = 3600
-local HIGH_DRAG_DETAIL_OVERLAYS = 1100
+local DRAG_DETAIL_OVERLAYS = 0
+local HIGH_DETAIL_OVERLAYS = 2400
+local HIGH_DRAG_DETAIL_OVERLAYS = 0
 local DETAIL_START_PIXELS_PER_YARD = 1.45
 local DETAIL_FULL_PIXELS_PER_YARD = 4.55
 local DETAIL_MAX_OPACITY = 0.65
@@ -835,12 +838,14 @@ end
 local function updateMesh(state)
     local camera, terrain, faces = state.camera, state.terrain, state.faces
     local high = state.highDetail == true
+    local still = high and state.viewMode ~= "2d" and not state.drag
+    local maxFaces = still and STILL_MAX_FACES or MAX_FACES
     local target = state.drag and (high and HIGH_DRAG_TARGET or DRAG_TARGET)
         or (high and HIGH_DETAIL_TARGET or DETAIL_TARGET)
     local opacity = detailOpacity(state)
     local detailCapacity = state.drag and (high and HIGH_DRAG_DETAIL_OVERLAYS or DRAG_DETAIL_OVERLAYS)
         or (high and HIGH_DETAIL_OVERLAYS or MAX_DETAIL_OVERLAYS)
-    if opacity >= 0.025 then
+    if opacity >= 0.025 and detailCapacity > 0 then
         target = min(target, floor(detailCapacity * 0.8))
     end
     local intervals, step = terrain.intervals, 1
@@ -871,16 +876,21 @@ local function updateMesh(state)
         step = step * 2
     until step > intervals
     local terrainCount = count
-    lightTerrainMesh(state, terrainCount)
-    local painted = false
     local usePainted = state.mapStyle == "painted"
         or (state.mapStyle == "auto" and state.viewMode == "2d")
+    local flatPainted2D = usePainted and state.viewMode == "2d"
+    if not flatPainted2D then
+        lightTerrainMesh(state, terrainCount)
+    else
+        state.reliefStrength = 0
+    end
+    local painted = false
     if usePainted and ns.ApplyPaintedCartography then
         count, painted = ns.ApplyPaintedCartography(state, terrainCount, count, MAX_FACES)
     end
     state.paintedActive = painted
     local scenery = 0
-    if state.objectsEnabled and ns.AppendScenery then
+    if state.objectsEnabled and ns.AppendScenery and not (painted and state.viewMode == "2d") then
         state.terrainFaceCount = count
         local putFootprint
         state.hasGroundFootprint = false
@@ -895,8 +905,8 @@ local function updateMesh(state)
             putFootprint = state.putFootprint
         end
         local sceneCap = state.drag and (high and HIGH_DRAG_SCENERY_FACES or DRAG_SCENERY_FACES)
-            or (high and HIGH_SCENERY_FACES or MAX_SCENERY_FACES)
-        local sceneBudget = min(MAX_FACES - count, sceneCap)
+            or (still and STILL_SCENERY_FACES or high and HIGH_SCENERY_FACES or MAX_SCENERY_FACES)
+        local sceneBudget = min(maxFaces - count, sceneCap)
         scenery = ns.AppendScenery(state.scenery, state.regionKey, camera,
             state.visibleLeft, state.visibleTop, state.visibleRight, state.visibleBottom,
             state.drag ~= nil, sceneBudget, project, state.putObjectFace, putFootprint, high)
@@ -904,12 +914,12 @@ local function updateMesh(state)
         if state.hasGroundFootprint then
             local reservedDetail = opacity >= 0.025 and min(detailCapacity, terrainCount) or 0
             local groundCap = high and HIGH_GROUND_OVERLAYS or MAX_GROUND_OVERLAYS
-            local capacity = max(0, min(groundCap, MAX_FACES - count - reservedDetail))
+            local capacity = max(0, min(groundCap, maxFaces - count - reservedDetail))
             count = replaceStampedGround(state, terrainCount, count, capacity)
         end
     end
-    if not painted and opacity >= 0.025 and count < MAX_FACES then
-        count = addTerrainDetail(state, terrainCount, count, min(detailCapacity, MAX_FACES - count), opacity)
+    if not painted and opacity >= 0.025 and detailCapacity > 0 and count < maxFaces then
+        count = addTerrainDetail(state, terrainCount, count, min(detailCapacity, maxFaces - count), opacity)
     end
     for index = count + 1, lastCount do
         faces[index] = nil
@@ -968,7 +978,7 @@ local function useSolidTexture(texture, material)
     material.red = nil
 end
 
-local function setTextureAsset(state, texture, asset, repeating)
+local function setTextureAsset(state, texture, asset, repeating, painted2D)
     if repeating then
         if state.repeatingTrilinear ~= false then
             local ok, loaded = pcall(texture.SetTexture, texture, asset, "REPEAT", "REPEAT", "TRILINEAR")
@@ -978,6 +988,13 @@ local function setTextureAsset(state, texture, asset, repeating)
             end
         end
         return texture:SetTexture(asset, "REPEAT", "REPEAT")
+    end
+    if painted2D and state.clampedLinear ~= false then
+        local ok, loaded = pcall(texture.SetTexture, texture, asset, "CLAMP", "CLAMP", "LINEAR")
+        state.clampedLinear = ok
+        if ok and loaded then
+            return true
+        end
     end
     return texture:SetTexture(asset)
 end
@@ -992,7 +1009,7 @@ local function bindLocalScenery(state, texture, fileID)
     return false
 end
 
-local function bindSurfaceTexture(state, texture, fileID, repeating, detail)
+local function bindSurfaceTexture(state, texture, fileID, repeating, detail, painted2D, opaque)
     if detail and ns.bundledTerrainMaterials and ns.bundledTerrainMaterials[fileID] == true then
         if not state.unavailableLocalDetail[fileID] then
             if setTextureAsset(state, texture, DETAIL_TEXTURE_PATH .. fileID, true) then
@@ -1006,6 +1023,15 @@ local function bindSurfaceTexture(state, texture, fileID, repeating, detail)
             return false
         end
     elseif repeating and not detail and ns.sceneryMaterials then
+        -- Building alpha often stores shine. Drawn without blending, it would
+        -- open holes in the map window, so use the copy without alpha.
+        if opaque and ns.sceneryOpaque and ns.sceneryOpaque[fileID]
+            and not state.unavailableOpaqueScenery[fileID] then
+            if setTextureAsset(state, texture, SCENERY_TEXTURE_PATH .. fileID .. "o", true) then
+                return true
+            end
+            state.unavailableOpaqueScenery[fileID] = true
+        end
         local preference = ns.sceneryMaterials[fileID]
         if preference == 1 or preference == 2 then
             if preference == 1 and bindLocalScenery(state, texture, fileID) then
@@ -1020,13 +1046,15 @@ local function bindSurfaceTexture(state, texture, fileID, repeating, detail)
             return preference == 2 and bindLocalScenery(state, texture, fileID)
         end
     end
-    return setTextureAsset(state, texture, fileID, repeating)
+    return setTextureAsset(state, texture, fileID, repeating, painted2D)
 end
 
 local function applyFaceMaterial(state, index, texture, face)
     local material = state.materials[index]
     local fileID = face.fileID
     local repeating = face.detail or face.modelColor ~= nil
+    local painted2D = face.painted == true and state.viewMode == "2d"
+    local opaque = face.modelColor ~= nil and face.blendMode == "DISABLE"
     local unavailable = face.detail and state.unavailableDetailTextures
         or (repeating and state.unavailableModelTextures or state.unavailableTextures)
     if fileID and unavailable[fileID] then
@@ -1035,12 +1063,13 @@ local function applyFaceMaterial(state, index, texture, face)
     if fileID and unavailable[fileID] then
         fileID = nil
     end
-    if fileID ~= material.fileID or (fileID and (repeating ~= material.repeating or face.detail ~= material.detail)) then
-        if fileID and not bindSurfaceTexture(state, texture, fileID, repeating, face.detail) then
+    if fileID ~= material.fileID or (fileID and (repeating ~= material.repeating
+        or face.detail ~= material.detail or opaque ~= material.opaque)) then
+        if fileID and not bindSurfaceTexture(state, texture, fileID, repeating, face.detail, painted2D, opaque) then
             unavailable[fileID] = true
             fileID = face.fallbackFileID
             if fileID and not unavailable[fileID]
-                and not bindSurfaceTexture(state, texture, fileID, repeating, face.detail) then
+                and not bindSurfaceTexture(state, texture, fileID, repeating, face.detail, painted2D, opaque) then
                 unavailable[fileID] = true
             end
             if fileID and unavailable[fileID] then
@@ -1051,6 +1080,7 @@ local function applyFaceMaterial(state, index, texture, face)
             material.fileID = fileID
             material.repeating = repeating
             material.detail = face.detail
+            material.opaque = opaque
             material.au = nil
             material.red = nil
         else
@@ -1059,7 +1089,7 @@ local function applyFaceMaterial(state, index, texture, face)
     end
 
     local red, green, blue, reliefLeft, reliefRight
-    local blendMode = fileID and face.blendMode or "BLEND"
+    local blendMode = fileID and (face.blendMode or (painted2D and "DISABLE")) or "BLEND"
     if blendMode == "ALPHAKEY" then
         -- Blend cutout texels over the map already drawn behind them.
         -- The native key mode can punch holes through the composed UI.
@@ -1082,7 +1112,8 @@ local function applyFaceMaterial(state, index, texture, face)
         local shade
         if face.painted then
             if state.viewMode == "2d" then
-                shade = 0.90 + 0.10 * clamp(face.light, 0, 1)
+                -- Keep Blizzard's native 2D cartography crisp and full-bright.
+                shade = 1
             else
                 local normLight = clamp((face.light + 0.25) / 1.25, 0, 1)
                 shade = 0.72 + 0.28 * normLight
@@ -1097,7 +1128,7 @@ local function applyFaceMaterial(state, index, texture, face)
         else
             shade = 0.78 + 0.22 * clamp(face.light, 0, 1)
         end
-        if face.reliefLeft then
+        if face.reliefLeft and not painted2D then
             local strength = state.highDetail and min(1, state.reliefStrength * 1.18) or state.reliefStrength
             reliefLeft = clamp(shade + (face.reliefLeft - shade) * strength, 0, 1)
             reliefRight = clamp(shade + (face.reliefRight - shade) * strength, 0, 1)
@@ -1257,13 +1288,29 @@ local function refreshMesh(state)
         return
     end
     state.pickGridReady = false
+    local rendered2D = false
     if state.terrain then
         camera.halfWidth, camera.halfHeight = width / 2, height / 2
         camera.scale = min(width, height * 1.65) / camera.span
         camera.sinYaw, camera.cosYaw = sin(camera.yaw), cos(camera.yaw)
         camera.sinPitch, camera.cosPitch = sin(camera.pitch), cos(camera.pitch)
-        updateMesh(state)
+        local usePainted2D = state.viewMode == "2d" and ns.RenderPainted2D ~= nil
+        if usePainted2D and ns.RenderPainted2D(state) then
+            rendered2D = true
+            state.paintedActive = true
+            for index = 1, #state.faces do
+                state.faces[index] = nil
+            end
+        else
+            if ns.HidePainted2D then
+                ns.HidePainted2D(state)
+            end
+            updateMesh(state)
+        end
     else
+        if ns.HidePainted2D then
+            ns.HidePainted2D(state)
+        end
         for index = 1, #state.faces do
             state.faces[index] = nil
         end
@@ -1272,7 +1319,7 @@ local function refreshMesh(state)
     updateCompass(state)
     updateMarker(state)
     if frame.OnViewChanged then
-        frame:OnViewChanged()
+        pcall(frame.OnViewChanged, frame)
     end
 end
 
@@ -1357,7 +1404,7 @@ local function projectMapPoint(state, x, y, skipOcclusion, heightAboveGround, sc
     if screenX < 0 or screenX > camera.halfWidth * 2 or screenY < 0 or screenY > camera.halfHeight * 2 then
         return
     end
-    if skipOcclusion or allowOffTerrain then
+    if skipOcclusion or allowOffTerrain or state.painted2DActive then
         return screenX, screenY
     end
     local visibleHeight = heightUnderCursor(state, screenX, screenY, scenery)
@@ -1408,7 +1455,7 @@ local function zoom(state, factor, cursorX, cursorY)
         return
     end
     if cursorX and camera.scale then
-        local height = heightUnderCursor(state, cursorX, cursorY, true) or camera.height
+        local height = heightUnderCursor(state, cursorX, cursorY, true) or camera.height or 0
         local oldX, oldY = unproject(camera, cursorX, cursorY, height)
         camera.scale = camera.scale * camera.span / nextSpan
         local newX, newY = unproject(camera, cursorX, cursorY, height)
@@ -1459,7 +1506,9 @@ function ns.CreateViewer(parent)
 
     local hud = CreateFrame("Frame", nil, frame)
     hud:SetAllPoints()
-    hud:SetFrameLevel(frame:GetFrameLevel() + MAX_FACES / FACES_PER_FRAME + 1)
+    hud:SetFrameLevel(frame:GetFrameLevel() + STILL_MAX_FACES / FACES_PER_FRAME + 1)
+    -- Panels on the map must stay above every frame that can hold faces.
+    frame.overlayLevel = hud:GetFrameLevel() + 10
 
     local compass = CreateFrame("Button", "WorldTerrainCompass", hud)
     compass:SetSize(44, 44)
@@ -1530,6 +1579,7 @@ function ns.CreateViewer(parent)
         unavailableLocalDetail = {},
         unavailableLocalScenery = {},
         unavailableNativeScenery = {},
+        unavailableOpaqueScenery = {},
         layers = {},
         pickGrid = {},
         visibleCount = 0,
@@ -1774,7 +1824,7 @@ function ns.CreateViewer(parent)
     end
 
     function frame:GetVisibleTerrainBounds()
-        if state.terrain and state.camera.scale and #state.faces > 0 then
+        if state.terrain and state.camera.scale and (#state.faces > 0 or state.painted2DActive) then
             return state.visibleLeft / WORLD_TILES, state.visibleTop / WORLD_TILES,
                 state.visibleRight / WORLD_TILES, state.visibleBottom / WORLD_TILES
         end

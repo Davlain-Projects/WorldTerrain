@@ -82,12 +82,20 @@ python tools/scene_children.py --merge-indexes "$BUILD/direct" "$BUILD/children"
 bash tools/build_meshoptimizer.sh "$BUILD/meshopt"
 export WORLD_TERRAIN_MESHOPT="$BUILD/meshopt/libmeshopt.so"
 python tools/scene_source.py "$CLIENT" "$CASC_LIB" "$BUILD/terrain" "$BUILD/placements" "$BUILD/models" --near-models "$BUILD/near-models"
+
+# Export every texture used by the meshes. The client does not keep most of
+# them on disk, and faces without a texture are drawn in one flat color.
+python tools/scene_materials.py catalog tools/scenery-materials-71139.csv "$BUILD/scenery-materials.csv" "$BUILD/models" "$BUILD/near-models" --ids "$BUILD/scenery-ids.txt"
+python tools/read_materials.py "$CLIENT" "$CASC_LIB" "$BUILD/scenery-originals" --ids "$BUILD/scenery-ids.txt"
+python tools/scene_materials.py pack "$BUILD/scenery-materials.csv" "$BUILD/scenery-originals" --addon "$ADDON" --skip-unsupported --models "$BUILD/models" "$BUILD/near-models"
+
+# Reconvert with the fallback colors of those textures, then split the cities.
+python tools/scene_source.py "$CLIENT" "$CASC_LIB" "$BUILD/terrain" "$BUILD/placements" "$BUILD/models" --near-models "$BUILD/near-models" --textures "$BUILD/scenery-originals" --force
+python tools/scene_source.py "$CLIENT" "$CASC_LIB" "$BUILD/terrain" "$BUILD/placements" "$BUILD/models" --near-models "$BUILD/near-models" --textures "$BUILD/scenery-originals" --split-cities
 python tools/pack_objects.py --placements "$BUILD/placements" --models "$BUILD/models" --near-models "$BUILD/near-models" --addon "$ADDON"
 
-# Use the repository's selection of frequently used scenery materials.
-awk -F, 'NR > 1 {print $1}' tools/scenery-materials-71139.csv > "$BUILD/scenery-ids.txt"
-python tools/read_materials.py "$CLIENT" "$CASC_LIB" "$BUILD/scenery-originals" --ids "$BUILD/scenery-ids.txt"
-python tools/scene_materials.py pack tools/scenery-materials-71139.csv "$BUILD/scenery-originals" --addon "$ADDON"
+# List every native zone map piece for the 2D view.
+python tools/build_map_overlays.py "$CLIENT" "$CASC_LIB" "$ADDON/MapOverlays.lua"
 
 # Supply a loadable placeholder when building without optional display ID hints.
 test -f "$ADDON/NPCProfiles.lua" || printf '%s\n' '-- Use native creature models.' > "$ADDON/NPCProfiles.lua"
@@ -106,7 +114,7 @@ After installing the Python dependencies and Lua 5.1, run the tests from the rep
 python -m pip install 'fast-simplification==0.2.0'
 export WORLD_TERRAIN_LUA="$(command -v lua5.1)"
 python -m unittest discover -s tests -p 'test_*.py'
-for test_name in atlas guides npc_models pins questie scene_lod snet viewer zone_data; do
+for test_name in atlas guides npc_models painted_map pins questie scene_lod snet viewer zone_data; do
     "$WORLD_TERRAIN_LUA" "tests/test_${test_name}.lua"
 done
 ```

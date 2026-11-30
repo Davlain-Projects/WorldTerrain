@@ -32,7 +32,8 @@ local text = spanish and {
     objectsTipOff = "Muestra las construcciones y los objetos 3D. Acércate para verlos sobre el terreno.",
     filters = {
         quests = "Misiones",
-        npcs = "NPC",
+        services = "Servicios de ciudad (Questie)",
+        npcs = "NPC observados",
         npcModels = "PNJ en 3D",
         guides = "Guías",
         dungeons = "Mazmorras y bandas",
@@ -52,6 +53,7 @@ local text = spanish and {
         start = "Inicio de misión",
         ["end"] = "Entrega de misión",
         npc = "Ubicación de PNJ",
+        service = "Servicio de ciudad",
         route = "Paso de guía",
         dungeon = "Mazmorra",
         raid = "Banda",
@@ -105,7 +107,8 @@ local text = spanish and {
     objectsTipOff = "Show buildings and 3D objects. Zoom in to see them rise above the terrain.",
     filters = {
         quests = "Quests",
-        npcs = "NPCs",
+        services = "City services (Questie)",
+        npcs = "Observed NPCs",
         npcModels = "3D NPCs",
         guides = "Guides",
         dungeons = "Dungeons & Raids",
@@ -125,6 +128,7 @@ local text = spanish and {
         start = "Quest start",
         ["end"] = "Quest turn-in",
         npc = "NPC location",
+        service = "City service",
         route = "Guide step",
         dungeon = "Dungeon",
         raid = "Raid",
@@ -1042,7 +1046,7 @@ local function installOnMap(map, buttonAnchor, canvas)
     zoneBanner:SetPoint("TOP", viewer, "TOP", 0, -8)
     zoneBanner:SetSize(220, 22)
     if zoneBanner.SetFrameLevel and viewer.GetFrameLevel then
-        zoneBanner:SetFrameLevel(viewer:GetFrameLevel() + 14)
+        zoneBanner:SetFrameLevel(viewer.overlayLevel or viewer:GetFrameLevel() + 14)
     end
     local zoneBannerBg = zoneBanner:CreateTexture(nil, "BACKGROUND")
     zoneBannerBg:SetAllPoints()
@@ -1094,6 +1098,17 @@ local function installOnMap(map, buttonAnchor, canvas)
         end
     end
     if addon.CreatePinLayer then
+        -- Avoid flooding capital cities with generic observed NPC speech bubbles by default;
+        -- users can still enable "Observed NPCs" in Layers while Questie City Services stay clean.
+        if type(WorldTerrainSettings) ~= "table" then
+            WorldTerrainSettings = {}
+        end
+        if type(WorldTerrainSettings.layers) ~= "table" then
+            WorldTerrainSettings.layers = {}
+        end
+        if WorldTerrainSettings.layers.npcs == nil then
+            WorldTerrainSettings.layers.npcs = false
+        end
         pinLayer = addon.CreatePinLayer(viewer, pinGridPosition, text)
         local drawLabels = viewer.OnViewChanged
         function viewer:OnViewChanged()
@@ -1146,7 +1161,7 @@ local function installOnMap(map, buttonAnchor, canvas)
                 if menu.CreateTitle then
                     menu:CreateTitle(text.layerSections.adventure)
                 end
-                for _, key in ipairs({ "quests", "npcs", "npcModels", "guides" }) do
+                for _, key in ipairs({ "quests", "services", "npcs", "npcModels", "guides" }) do
                     if key ~= "npcModels" or pinLayer.hasNPCModels then
                         menu:CreateCheckbox(text.filters[key], addon.IsPinLayerEnabled, toggleWithRedraw, key)
                     end
@@ -1389,10 +1404,23 @@ local function installOnMap(map, buttonAnchor, canvas)
         end
     end
 
+    local function ensureDefaultLayers()
+        if type(WorldTerrainSettings) ~= "table" then
+            WorldTerrainSettings = {}
+        end
+        if type(WorldTerrainSettings.layers) ~= "table" then
+            WorldTerrainSettings.layers = {}
+        end
+        if WorldTerrainSettings.layers.npcs == nil then
+            WorldTerrainSettings.layers.npcs = false
+        end
+    end
+
     toggle:SetScript("OnClick", function()
         if overlay:IsShown() then
             show2D(true)
         else
+            ensureDefaultLayers()
             applyViewMode(savedViewMode(), false)
             updateHighDetail()
             updateMapStyle()

@@ -15,4 +15,5 @@ __pycache__/
 /WorldTerrain/MaterialFiles.lua
 /WorldTerrain/SceneryMaterialFiles.lua
 /WorldTerrain/NPCProfiles.lua
+/WorldTerrain/MapOverlays.lua
 /WorldTerrain*.zip

@@ -6,6 +6,7 @@ local MEDIA_PATH = "Interface\\AddOns\\WorldTerrain\\Media\\"
 local FLIGHT_SPAN = 56
 local TRANSPORT_SPAN = 60
 local CAVE_SPAN = 24
+local MIN_ROUTE_SPAN = 6.5
 local ROUTE_SPAN = 56
 local MAX_ROUTE_LINES = 260
 
@@ -597,8 +598,45 @@ function addon.CreateRouteOverlay(viewer)
         return line
     end
 
-    local function drawSegment(x1, y1, x2, y2, r, g, b, a, thickness)
+    local function clipSegment(x1, y1, x2, y2, width, height)
+        if not finite(width) or not finite(height) or width <= 2 or height <= 2 then
+            return x1, y1, x2, y2
+        end
+        local dx, dy = x2 - x1, y2 - y1
+        local t0, t1 = 0, 1
+        local p = { -dx, dx, -dy, dy }
+        local q = { x1, width - x1, y1, height - y1 }
+        for i = 1, 4 do
+            local pi, qi = p[i], q[i]
+            if pi == 0 then
+                if qi < 0 then
+                    return nil
+                end
+            else
+                local r = qi / pi
+                if pi < 0 then
+                    if r > t1 then return nil end
+                    if r > t0 then t0 = r end
+                else
+                    if r < t0 then return nil end
+                    if r < t1 then t1 = r end
+                end
+            end
+        end
+        return x1 + t0 * dx, y1 + t0 * dy, x1 + t1 * dx, y1 + t1 * dy
+    end
+
+    local function drawSegment(x1, y1, x2, y2, r, g, b, a, thickness, width, height)
         if usedCount >= MAX_ROUTE_LINES then
+            return
+        end
+        local cx1, cy1, cx2, cy2 = clipSegment(x1, y1, x2, y2, width, height)
+        if not cx1 then
+            return
+        end
+        local dx, dy = cx2 - cx1, cy2 - cy1
+        local len = math.sqrt(dx * dx + dy * dy)
+        if len < 2 then
             return
         end
         usedCount = usedCount + 1
@@ -606,19 +644,13 @@ function addon.CreateRouteOverlay(viewer)
         if line._isNativeLine then
             line:SetColorTexture(r, g, b, a)
             line:SetThickness(thickness)
-            line:SetStartPoint("BOTTOMLEFT", host, x1, y1)
-            line:SetEndPoint("BOTTOMLEFT", host, x2, y2)
+            line:SetStartPoint("BOTTOMLEFT", host, cx1, cy1)
+            line:SetEndPoint("BOTTOMLEFT", host, cx2, cy2)
         else
-            local dx, dy = x2 - x1, y2 - y1
-            local len = math.sqrt(dx * dx + dy * dy)
-            if len < 1 then
-                line:Hide()
-                return
-            end
             line:SetColorTexture(r, g, b, a)
             line:SetSize(len, thickness)
             line:ClearAllPoints()
-            line:SetPoint("CENTER", host, "BOTTOMLEFT", (x1 + x2) * 0.5, (y1 + y2) * 0.5)
+            line:SetPoint("CENTER", host, "BOTTOMLEFT", (cx1 + cx2) * 0.5, (cy1 + cy2) * 0.5)
             if line.SetRotation then
                 line:SetRotation(math.atan2(dy, dx))
             end
@@ -652,10 +684,13 @@ function addon.CreateRouteOverlay(viewer)
             return
         end
         local span = viewer:GetViewSpan() or 64
-        if span > ROUTE_SPAN then
+        -- Hide flight/sea vectors at close city zoom so straight lines never slash across cities.
+        if span < MIN_ROUTE_SPAN or span > ROUTE_SPAN then
             hideUnused()
             return
         end
+        local fade = math.min(1, math.max(0.25, (span - MIN_ROUTE_SPAN) / 6.5))
+        local viewW, viewH = viewer.GetSize and viewer:GetSize() or nil, nil
         local project = viewer.ProjectWorldPoint or viewer.ProjectMapPoint
         local playerMask = ZoneInfo.GetPlayerFactionMask()
         local showAllFactions = type(WorldTerrainSettings) == "table" and WorldTerrainSettings.showAllFactions == true
@@ -678,7 +713,7 @@ function addon.CreateRouteOverlay(viewer)
                         if gx then
                             local sx, sy = project(viewer, gx, gy, 24)
                             if sx and prevX then
-                                drawSegment(prevX, prevY, sx, sy, r, g, b, 0.34, 1.4)
+                                drawSegment(prevX, prevY, sx, sy, r, g, b, 0.30 * fade, 1.3, viewW, viewH)
                             end
                             prevX, prevY = sx, sy
                         else
@@ -707,7 +742,7 @@ function addon.CreateRouteOverlay(viewer)
                             if gx then
                                 local sx, sy = project(viewer, gx, gy, lift)
                                 if sx and prevX then
-                                    drawSegment(prevX, prevY, sx, sy, r, g, b, 0.44, 1.5)
+                                    drawSegment(prevX, prevY, sx, sy, r, g, b, 0.40 * fade, 1.4, viewW, viewH)
                                 end
                                 prevX, prevY = sx, sy
                             else

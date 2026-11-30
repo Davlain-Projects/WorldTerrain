@@ -147,6 +147,8 @@ local ns = {
 assert(loadfile("WorldTerrain/SceneObjects.lua"))("WorldTerrain", ns)
 assert(loadfile("WorldTerrain/Viewer.lua"))("WorldTerrain", ns)
 local viewer = ns.CreateViewer(CreateFrame("Frame"))
+assert(viewer.overlayLevel > viewer:GetFrameLevel() + 12288 / 64,
+    "map panels must stay above every frame that can hold faces")
 local centerX, centerY = 14.5 / 64, 21.5 / 64
 
 local function update()
@@ -365,6 +367,7 @@ assert(viewer:ProjectMapPoint(centerX, centerY), "scenery occlusion incorrectly 
 viewer:Rotate(0, -math.rad(28))
 update()
 
+local SCENERY = "Interface\\AddOns\\WorldTerrain\\SceneryMaterials\\"
 ns.sceneryMaterials = { [56789] = 1, [56791] = 1, [56792] = 2, [56793] = 2 }
 for _, fixture in ipairs({
     { 56789, "Interface\\AddOns\\WorldTerrain\\SceneryMaterials\\56789" },
@@ -385,7 +388,23 @@ for _, fixture in ipairs({
     assert(bound and bound.textureAsset == fixture[2] and bound.filter == "TRILINEAR"
         and bound.blendMode == "DISABLE", "scenery asset fallback changed precedence, filter or opacity")
 end
+-- A texture shared by walls and cutouts has a separate copy without alpha.
 house.textureIDs[1] = 56789
+ns.sceneryOpaque = { [56789] = "o" }
+local function boundHouseAsset(mode)
+    house.blendModes = { mode }
+    viewer:Rotate(0.02, 0)
+    update()
+    for _, texture in ipairs(terrainTextures()) do
+        if texture.file == 56789 or texture.textureAsset == SCENERY .. "56789o" then
+            return texture.textureAsset
+        end
+    end
+end
+assert(boundHouseAsset("DISABLE") == SCENERY .. "56789o", "opaque walls must use the copy without alpha")
+assert(boundHouseAsset("ALPHAKEY") == SCENERY .. "56789", "cutouts must keep their original alpha")
+assert(boundHouseAsset("DISABLE") == SCENERY .. "56789o", "switching back to opaque must rebind the texture")
+ns.sceneryOpaque = nil
 ns.sceneryMaterials = nil
 
 house.blendModes = { "ALPHAKEY" }
@@ -727,11 +746,55 @@ viewer:SetHighDetail(true)
 assert(viewer:IsHighDetail() == true)
 update()
 assert(redraws > beforeHighRedraws, "enabling highDetail must schedule a terrain redraw")
+-- Only a still, high-detail 3D view may use the larger scenery budget.
+do
+    local append, budget, dragging = ns.AppendScenery
+    ns.AppendScenery = function(_, _, _, _, _, _, _, isDragging, limit)
+        dragging, budget = isDragging, limit
+        return 0
+    end
+    local down = IsMouseButtonDown
+    viewer:SetHighDetail(false)
+    update()
+    assert(budget and budget <= 2400 and not dragging, "standard detail must keep its scenery budget")
+    viewer:SetHighDetail(true)
+    update()
+    assert(budget > 4600 and budget <= 8500 and not dragging, "a still 3D view must have room for a city")
+    IsMouseButtonDown = function() return true end
+    viewer.scripts.OnMouseDown(viewer, "LeftButton")
+    viewer:SetHighDetail(false)
+    viewer:SetHighDetail(true)
+    viewer.scripts.OnUpdate(viewer, 1)
+    assert(dragging and budget <= 2600, "dragging must keep the light scenery budget")
+    IsMouseButtonDown = function() return false end
+    viewer.scripts.OnMouseUp(viewer, "LeftButton")
+    IsMouseButtonDown = down
+    update()
+    assert(not dragging and budget > 4600, "releasing the map must restore the detailed city")
+    ns.AppendScenery = append
+end
 viewer:SetViewMode("2d")
 update()
 viewer:SetViewMode("3d")
 viewer:SetHighDetail(false)
 assert(viewer:IsHighDetail() == false)
 update()
+
+-- Orthographic 2D mode integration: switching to 2D hides 3D faces, preserves ProjectMapPoint for pins, pans/zooms smoothly, and returns to 3D cleanly
+function methods:ClearAllPoints() end
+assert(loadfile("WorldTerrain/PaintedMap.lua"))("WorldTerrain", ns)
+assert(viewer:SetTerrain("scenery", centerX, centerY, 2))
+viewer:SetMapStyle("auto")
+viewer:SetViewMode("2d")
+update()
+local p2x, p2y = viewer:ProjectMapPoint(centerX, centerY)
+assert(p2x and p2y, "ProjectMapPoint must still project pins in orthographic 2D mode when 3D faces are hidden")
+local bLeft, bTop, bRight, bBottom = viewer:GetVisibleTerrainBounds()
+assert(bLeft and bRight > bLeft and bBottom > bTop, "GetVisibleTerrainBounds must remain valid in orthographic 2D mode")
+viewer:Zoom(1.4)
+update()
+viewer:SetViewMode("3d")
+update()
+assert(viewer:ProjectMapPoint(centerX, centerY), "switching back from orthographic 2D to 3D must restore 3D projection")
 
 print("Renderer checks passed")

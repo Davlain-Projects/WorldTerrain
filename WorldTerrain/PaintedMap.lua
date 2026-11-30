@@ -4,7 +4,7 @@ local WORLD_TILES = 64
 local TILE_YARDS = 1600 / 3
 local ORIGIN_YARDS = WORLD_TILES * TILE_YARDS / 2
 local CONTINENT_SPAN = 20
-local CITY_SPAN = 10
+local CITY_SPAN = 4.5
 local FOCUS_ZONE_SPAN = 7
 
 local ceil, floor, min, max, abs = math.ceil, math.floor, math.min, math.max, math.abs
@@ -329,6 +329,403 @@ end
 
 function ns.HasPaintedMap(state)
     return getAtlas(state) ~= nil
+end
+
+local ZONE_DETAIL_SPAN = 16
+-- Enlarged drawings turn blurry long before the 512-texel aerial tiles do.
+local ZONE_ART_PIXELS = 200
+
+local function nextPow2(n, minimum)
+    local p = minimum or 16
+    while p < n and p < 256 do
+        p = p * 2
+    end
+    return p
+end
+
+local function ensure2DHost(state)
+    if state.painted2DHost then
+        return state.painted2DHost
+    end
+    local host = CreateFrame("Frame", nil, state.frame)
+    host:SetAllPoints()
+    if host.EnableMouse then
+        host:EnableMouse(false)
+    end
+    if host.EnableMouseWheel then
+        host:EnableMouseWheel(false)
+    end
+    if host.SetClipsChildren then
+        host:SetClipsChildren(true)
+    end
+    if host.SetFrameLevel and state.frame.GetFrameLevel then
+        host:SetFrameLevel(state.frame:GetFrameLevel() + 1)
+    end
+    state.painted2DHost = host
+    state.painted2DPool = {}
+    state.painted2DVisible = 0
+    return host
+end
+
+local function acquire2DQuad(state, index, layer, sublevel)
+    local host = ensure2DHost(state)
+    local pool = state.painted2DPool
+    local entry = pool[index]
+    if not entry then
+        local tex = host:CreateTexture(nil, layer or "ARTWORK", nil, sublevel or 0)
+        if tex.SetSnapToPixelGrid then
+            tex:SetSnapToPixelGrid(false)
+        end
+        if tex.SetTexelSnappingBias then
+            tex:SetTexelSnappingBias(0)
+        end
+        entry = { tex = tex, layer = layer, sublevel = sublevel }
+        pool[index] = entry
+    else
+        if (entry.layer ~= layer or entry.sublevel ~= sublevel) and entry.tex.SetDrawLayer then
+            entry.tex:SetDrawLayer(layer or "ARTWORK", sublevel or 0)
+            entry.layer, entry.sublevel = layer, sublevel
+        end
+    end
+    return entry
+end
+
+local function bind2DTexture(entry, fileID, blendMode, u1, v1)
+    local tex = entry.tex
+    if entry.fileID ~= fileID then
+        local ok, loaded
+        if tex.SetTexture then
+            ok, loaded = pcall(tex.SetTexture, tex, fileID, "CLAMP", "CLAMP", "LINEAR")
+            if not ok or loaded == false then
+                loaded = tex:SetTexture(fileID)
+            end
+        end
+        if loaded == false then
+            return false
+        end
+        entry.fileID = fileID
+    end
+    if entry.blendMode ~= blendMode and tex.SetBlendMode then
+        tex:SetBlendMode(blendMode)
+        entry.blendMode = blendMode
+    end
+    if entry.u1 ~= u1 or entry.v1 ~= v1 then
+        tex:SetTexCoord(0, u1, 0, v1)
+        entry.u1, entry.v1 = u1, v1
+    end
+    if entry.colorSet ~= true and tex.SetVertexColor then
+        tex:SetVertexColor(1, 1, 1, 1)
+        entry.colorSet = true
+    end
+    return true
+end
+
+local function entryIntersects(entry, left, top, right, bottom)
+    return entry.x1 >= left and entry.x0 <= right and entry.y1 >= top and entry.y0 <= bottom
+end
+
+local UNDERGROUND_CITY_MAPS = {
+    [1455] = true, -- Ironforge
+    [1458] = true, -- Undercity
+}
+
+local function drawTerrainTiles2D(state, host, camera, viewW, viewH, left, top, right, bottom, used, maxQuads)
+    local terrain = state.terrain
+    if not terrain or type(terrain.tiles) ~= "table" then
+        return used
+    end
+    local scale = camera.scale
+    local halfW, halfH = camera.halfWidth, camera.halfHeight
+    local camX, camY = camera.x, camera.y
+    local minX = max(0, floor(left))
+    local maxX = min(WORLD_TILES - 1, floor(right))
+    local minY = max(0, floor(top))
+    local maxY = min(WORLD_TILES - 1, floor(bottom))
+    for ty = minY, maxY do
+        local rowOff = ty * WORLD_TILES
+        local qTop = halfH - (ty - camY) * scale
+        local qBottom = halfH - (ty + 1 - camY) * scale
+        local h = qTop - qBottom
+        if qTop >= -1 and qBottom <= viewH + 1 and h >= 0.5 then
+            for tx = minX, maxX do
+                if used >= maxQuads then
+                    return used
+                end
+                local tile = terrain.tiles[rowOff + tx]
+                local fileID = tile and tile.fileID
+                if finite(fileID) and fileID > 0 then
+                    local qLeft = halfW + (tx - camX) * scale
+                    local qRight = halfW + (tx + 1 - camX) * scale
+                    local w = qRight - qLeft
+                    if qRight >= -1 and qLeft <= viewW + 1 and w >= 0.5 then
+                        used = used + 1
+                        local slot = acquire2DQuad(state, used, "BACKGROUND", -4)
+                        if bind2DTexture(slot, fileID, "DISABLE", 1, 1) then
+                            local tex = slot.tex
+                            tex:ClearAllPoints()
+                            tex:SetPoint("BOTTOMLEFT", host, "BOTTOMLEFT", qLeft, qBottom)
+                            tex:SetSize(w, h)
+                            tex:Show()
+                        else
+                            used = used - 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return used
+end
+
+-- The local build lists every overlay piece of a zone, so the complete map is
+-- shown. Without that list, use the pieces this character has explored.
+local function zoneOverlays(entry)
+    local bundled = ns.mapOverlays and ns.mapOverlays[entry.mapID]
+    if type(bundled) == "table" then
+        if not entry.bundledOverlays then
+            local list = {}
+            for index, piece in ipairs(bundled) do
+                local ids = {}
+                for slot = 5, #piece do
+                    ids[slot - 4] = piece[slot]
+                end
+                list[index] = {
+                    textureWidth = piece[1], textureHeight = piece[2],
+                    offsetX = piece[3], offsetY = piece[4],
+                    fileDataIDs = ids, padding = piece.padding,
+                }
+            end
+            entry.bundledOverlays = list
+        end
+        return entry.bundledOverlays
+    end
+    if not C_MapExplorationInfo or not C_MapExplorationInfo.GetExploredMapTextures then
+        return false
+    end
+    local now = type(GetTime) == "function" and GetTime() or 0
+    if entry.exploredOverlays == nil or (now > 0 and now - (entry.exploredTime or 0) > 5) then
+        local ok, fetched = pcall(C_MapExplorationInfo.GetExploredMapTextures, entry.mapID)
+        entry.exploredOverlays = (ok and plain(fetched) and type(fetched) == "table") and fetched or false
+        entry.exploredTime = now
+    end
+    return entry.exploredOverlays
+end
+
+local function drawEntry2D(state, host, entry, camera, viewW, viewH, layer, baseSub, expSub, used, maxQuads, includeExplored, baseBlend, skipBase)
+    local lw, lh = entry.layerWidth, entry.layerHeight
+    local tw, th = entry.tileWidth, entry.tileHeight
+    local cols, rows = entry.cols, entry.rows
+    local scale = camera.scale
+    local halfW, halfH = camera.halfWidth, camera.halfHeight
+    local camX, camY = camera.x, camera.y
+    local sxPerPx = (entry.w * scale) / lw
+    local syPerPx = (entry.h * scale) / lh
+    local originX = halfW + (entry.x0 - camX) * scale
+    local originY = halfH - (entry.y0 - camY) * scale
+
+    local function placeQuad(fileID, px0, py0, tileW, tileH, u1, v1, drawLayer, sub, blendMode)
+        if used >= maxQuads or not finite(fileID) or fileID <= 0 then
+            return
+        end
+        local left = originX + px0 * sxPerPx
+        local right = originX + (px0 + tileW) * sxPerPx
+        local top = originY - py0 * syPerPx
+        local bottom = originY - (py0 + tileH) * syPerPx
+        if right < -1 or left > viewW + 1 or top < -1 or bottom > viewH + 1 then
+            return
+        end
+        local w, h = right - left, top - bottom
+        if w < 0.5 or h < 0.5 then
+            return
+        end
+        used = used + 1
+        local slot = acquire2DQuad(state, used, drawLayer, sub)
+        if not bind2DTexture(slot, fileID, blendMode, u1, v1) then
+            used = used - 1
+            return
+        end
+        local tex = slot.tex
+        tex:ClearAllPoints()
+        tex:SetPoint("BOTTOMLEFT", host, "BOTTOMLEFT", left, bottom)
+        tex:SetSize(w, h)
+        tex:Show()
+    end
+
+    -- 1. Base map art tiles (exact remainder sizing, zero stretching)
+    local tileBlend = baseBlend or "BLEND"
+    for row = 0, skipBase and -1 or rows - 1 do
+        local py0 = row * th
+        local tileH = min(th, lh - py0)
+        if tileH > 0 then
+            for col = 0, cols - 1 do
+                local px0 = col * tw
+                local tileW = min(tw, lw - px0)
+                if tileW > 0 then
+                    local texID = entry.textures[row * cols + col + 1]
+                    placeQuad(texID, px0, py0, tileW, tileH, tileW / tw, tileH / th, layer, baseSub, tileBlend)
+                end
+            end
+        end
+    end
+
+    -- 2. Map overlays (roads, villages, rivers, districts)
+    if includeExplored then
+        local overlays = zoneOverlays(entry)
+        if overlays then
+            for _, info in ipairs(overlays) do
+                if plain(info) and type(info) == "table" and type(info.fileDataIDs) == "table"
+                    and finite(info.textureWidth) and finite(info.textureHeight)
+                    and finite(info.offsetX) and finite(info.offsetY)
+                    and info.textureWidth > 0 and info.textureHeight > 0 then
+                    local oCols = ceil(info.textureWidth / 256)
+                    local oRows = ceil(info.textureHeight / 256)
+                    for row = 0, oRows - 1 do
+                        local tileH = min(256, info.textureHeight - row * 256)
+                        local fileH = nextPow2(tileH, info.padding)
+                        for col = 0, oCols - 1 do
+                            local tileW = min(256, info.textureWidth - col * 256)
+                            local fileW = nextPow2(tileW, info.padding)
+                            local texID = info.fileDataIDs[row * oCols + col + 1]
+                            if tileW > 0 and tileH > 0 and texID then
+                                placeQuad(texID, info.offsetX + col * 256, info.offsetY + row * 256,
+                                    tileW, tileH, tileW / fileW, tileH / fileH, layer, expSub, "BLEND")
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return used
+end
+
+-- Screen pixels per map tile, including the interface scale.
+local function pixelsPerTile(state)
+    local scale = state.camera.scale
+    if type(GetPhysicalScreenSize) == "function" and state.frame.GetEffectiveScale then
+        local _, height = GetPhysicalScreenSize()
+        local effective = state.frame:GetEffectiveScale()
+        if finite(height) and height > 0 and finite(effective) and effective > 0 then
+            return scale * effective * height / 768
+        end
+    end
+    return scale
+end
+
+function ns.HidePainted2D(state)
+    if state.painted2DHost then
+        state.painted2DHost:Hide()
+    end
+    state.painted2DActive = false
+end
+
+function ns.RenderPainted2D(state)
+    if not state.frame or not state.camera or not state.camera.scale then
+        ns.HidePainted2D(state)
+        return false
+    end
+    local atlas = getAtlas(state)
+    local hasTerrainTiles = state.terrain and type(state.terrain.tiles) == "table"
+    if not atlas and not hasTerrainTiles then
+        ns.HidePainted2D(state)
+        return false
+    end
+
+    local camera = state.camera
+    local viewW, viewH = camera.halfWidth * 2, camera.halfHeight * 2
+    local halfGridW = camera.halfWidth / camera.scale
+    local halfGridH = camera.halfHeight / camera.scale
+    local left, right = camera.x - halfGridW, camera.x + halfGridW
+    local top, bottom = camera.y - halfGridH, camera.y + halfGridH
+    state.visibleLeft = max(0, floor(left))
+    state.visibleTop = max(0, floor(top))
+    state.visibleRight = min(WORLD_TILES, ceil(right))
+    state.visibleBottom = min(WORLD_TILES, ceil(bottom))
+
+    local host = ensure2DHost(state)
+    host:Show()
+    local used = 0
+    local maxQuads = 1600
+    local span = camera.span or 64
+    local style = state.mapStyle or "auto"
+
+    -- Satellite / Auto close-up: render 100%-explored orthographic Blizzard minimap tiles
+    -- with zero fog of war, zero overlapping zone boxes, and 60 FPS pan/zoom.
+    local useContinentOverview = style == "auto" and span >= 16
+        and atlas and atlas.continent and #atlas.zones > 0
+        and entryIntersects(atlas.continent, left, top, right, bottom)
+    local useOrthoSatellite = hasTerrainTiles and (style == "satellite" or (style == "auto" and not useContinentOverview))
+
+    if useOrthoSatellite then
+        used = drawTerrainTiles2D(state, host, camera, viewW, viewH, left, top, right, bottom, used, maxQuads)
+        -- Paint only each zone's own pieces. Their soft edges blend into the
+        -- neighboring zones, unlike the rectangular parchment base sheets.
+        local pixels = pixelsPerTile(state)
+        if atlas and style == "auto" and span < ZONE_DETAIL_SPAN and pixels <= ZONE_ART_PIXELS then
+            local focusZone = findFocusZone(atlas, camera.x, camera.y)
+            for index = #atlas.zones, 1, -1 do
+                local zone = atlas.zones[index]
+                if zone ~= focusZone and entryIntersects(zone, left, top, right, bottom) then
+                    used = drawEntry2D(state, host, zone, camera, viewW, viewH,
+                        "ARTWORK", 0, 0, used, maxQuads, true, "BLEND", true)
+                end
+            end
+            if focusZone then
+                used = drawEntry2D(state, host, focusZone, camera, viewW, viewH,
+                    "ARTWORK", 0, 1, used, maxQuads, true, "BLEND", true)
+            end
+            -- Single-map regions have no separate zones; paint their own pieces.
+            if #atlas.zones == 0 and atlas.continent then
+                used = drawEntry2D(state, host, atlas.continent, camera, viewW, viewH,
+                    "ARTWORK", 0, 1, used, maxQuads, true, "BLEND", true)
+            end
+        end
+        -- Underground cities have no aerial art, so show their street map. Other
+        -- cities keep it: their sheets would cover the buildings with a framed box.
+        if atlas and span <= CITY_SPAN then
+            for _, city in ipairs(atlas.cities) do
+                if UNDERGROUND_CITY_MAPS[city.mapID] and contains(city, camera.x, camera.y, false)
+                    and entryIntersects(city, left, top, right, bottom) then
+                    used = drawEntry2D(state, host, city, camera, viewW, viewH,
+                        "OVERLAY", 4, 5, used, maxQuads, true, "BLEND")
+                    break
+                end
+            end
+        end
+    elseif atlas then
+        -- Painted continent overview or explicit painted mode:
+        -- Never stamp overlapping neighboring zones with opaque DISABLE (avoids black corners & fog overlap).
+        if atlas.continent and entryIntersects(atlas.continent, left, top, right, bottom) then
+            local singleMapRegion = #atlas.zones == 0
+            used = drawEntry2D(state, host, atlas.continent, camera, viewW, viewH,
+                "BACKGROUND", -6, -5, used, maxQuads, singleMapRegion, "DISABLE")
+        end
+        if style == "painted" and span < CONTINENT_SPAN then
+            local focusZone = findFocusZone(atlas, camera.x, camera.y)
+            if focusZone and entryIntersects(focusZone, left, top, right, bottom) then
+                used = drawEntry2D(state, host, focusZone, camera, viewW, viewH,
+                    "ARTWORK", 0, 1, used, maxQuads, true, "BLEND")
+            end
+        end
+        if style == "painted" and span <= CITY_SPAN then
+            for _, city in ipairs(atlas.cities) do
+                if contains(city, camera.x, camera.y, false) and entryIntersects(city, left, top, right, bottom) then
+                    used = drawEntry2D(state, host, city, camera, viewW, viewH,
+                        "OVERLAY", 4, 5, used, maxQuads, true, "BLEND")
+                    break
+                end
+            end
+        end
+    end
+
+    local pool = state.painted2DPool
+    for i = used + 1, state.painted2DVisible or 0 do
+        pool[i].tex:Hide()
+    end
+    state.painted2DVisible = used
+    state.painted2DActive = used > 0
+    return used > 0
 end
 
 function ns.ApplyPaintedCartography(state, terrainCount, count, maxFaces)

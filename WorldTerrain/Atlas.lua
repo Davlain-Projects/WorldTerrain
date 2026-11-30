@@ -30,8 +30,8 @@ local text = spanish and {
     localSource = "Your observation",
 }
 
-local MAX_NPC_SPAN = 8
-local MAX_NPC_PINS = 100
+local MAX_NPC_SPAN = 4.5
+local MAX_NPC_PINS = 24
 local MAX_QUEST_PINS = 160
 local MAX_START_PINS = 24
 local MAX_LOCAL_NPCS = 384
@@ -330,12 +330,20 @@ local function emitNPCPins(context, emit, data)
         if not used[cell] then
             used[cell] = true
             local name = localNames[pin.id] or pin.name
+            local desc = pin.stable and text.interaction or text.encounter
+            if type(LibQuestieDB) == "table" and type(LibQuestieDB.Npc) == "table"
+                and type(LibQuestieDB.Npc.Get) == "function" then
+                local ok, sub = pcall(LibQuestieDB.Npc.Get, pin.id, "subName")
+                if ok and validText(sub) then
+                    desc = "<" .. sub .. ">"
+                end
+            end
             emit({
                 grid = true, x = pin.x, y = pin.y, kind = "npc", npcID = pin.id,
                 label = validText(name) and name or text.npc:format(pin.id),
-                description = pin.stable and text.interaction or text.encounter,
+                description = desc,
                 texture = pin.stable and [[Interface\GossipFrame\GossipGossipIcon]] or nil,
-                source = pinSource(pin.build), priority = pin.rank * 10,
+                source = pinSource(pin.build), priority = pin.rank,
             })
             count = count + 1
             if count >= MAX_NPC_PINS then break end

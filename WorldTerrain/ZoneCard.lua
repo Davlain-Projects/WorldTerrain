@@ -80,7 +80,7 @@ function addon.CreateZoneCard(parent, viewer)
     card:SetSize(272, 44)
     card:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 10, 10)
     if card.SetFrameLevel and parent.GetFrameLevel then
-        card:SetFrameLevel(parent:GetFrameLevel() + 12)
+        card:SetFrameLevel(viewer and viewer.overlayLevel or parent:GetFrameLevel() + 12)
     end
     card:EnableMouse(true)
     card:Hide()

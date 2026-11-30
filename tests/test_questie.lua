@@ -116,6 +116,58 @@ assert(pins()[1].npcID == nil, "Questie placed a proxy at a dungeon entrance")
 ordinaryFrame.data.StarterInDungeon = nil
 ordinaryFrame.data.Type = "complete"
 assert(pins()[1].npcID == 42, "use the quest's verified outdoor finisher")
+-- Verify Questie Townsfolk city services are indexed ONCE per session (zero per-pan DB stall)
+local queryCount = 0
+local townsfolkMock = {
+    townsfolk = {
+        Auctioneer = { 8719 },
+        Banker = { 3318 },
+    },
+}
+local zoneDBMock = {
+    GetUiMapIdByAreaId = function(_, areaID)
+        if areaID == 1637 then return 1411 end
+    end,
+}
+lookup.QueryNPCSingle = function(id, field)
+    queryCount = queryCount + 1
+    if id == 8719 then
+        if field == "spawns" then return { [1637] = { { 55, 63 } } } end
+        if field == "name" then return "Auctioneer Wabang" end
+        if field == "subName" then return "Auctioneer" end
+        if field == "friendlyToFaction" then return "H" end
+    elseif id == 3318 then
+        if field == "spawns" then return { [1637] = { { 49, 69 } } } end
+        if field == "name" then return "Koma" end
+        if field == "subName" then return "Banker" end
+        if field == "friendlyToFaction" then return "H" end
+    end
+end
+lookup.IsFriendlyToPlayer = function(f) return f == "H" end
+QuestieLoader.ImportModule = function(_, key)
+    if key == "HBDPins" then return dragonPins end
+    if key == "QuestieDB" then return lookup end
+    if key == "Townsfolk" then return townsfolkMock end
+    if key == "ZoneDB" then return zoneDBMock end
+end
+ns.IsPinLayerEnabled = function(key) return key == "services" or key == "quests" end
+local function closePins()
+    local list = {}
+    sources.Questie({ zoneMapIDs = { 1411 }, uiMapID = 1411, span = 3.5 }, function(pin) list[#list + 1] = pin end)
+    return list
+end
+local firstBatch = closePins()
+local sawAuctioneer = false
+for _, p in ipairs(firstBatch) do
+    if p.kind == "service" and p.npcID == 8719 then sawAuctioneer = true end
+end
+assert(sawAuctioneer, "Questie Townsfolk services must emit city Auctioneer pins at city zoom")
+local countAfterFirst = queryCount
+assert(countAfterFirst > 0, "initial Townsfolk index should query QuestieDB")
+local secondBatch = closePins()
+assert(queryCount == countAfterFirst, "subsequent pans must use cached Townsfolk index with zero DB queries")
+assert(#secondBatch == #firstBatch, "cached Townsfolk index must return identical service pins on pan")
+
 Questie.API = "unrecognized API"
 assert(#pins() == 0, "a changed Questie API must degrade harmlessly")
-print("Questie adapter: absent, version changes, native art, visibility, deferred lifecycle, stale frames and confirmed NPCs passed")
+print("Questie adapter: absent, version changes, native art, visibility, deferred lifecycle, stale frames, cached townsfolk and confirmed NPCs passed")
