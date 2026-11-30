@@ -143,7 +143,9 @@ function namespace.CreateNPCModelLayer(owner)
     }
 end
 
+local mapProjectionCalls = 0
 local function toGrid(region, mapID, x, y)
+    mapProjectionCalls = mapProjectionCalls + 1
     if region.continentID == 0 and (mapID == 37 or mapID == 1415) then
         return x, y
     end
@@ -181,8 +183,13 @@ route.scripts.OnMouseDown(route, "LeftButton")
 route.scripts.OnClick(route)
 assert(clicks == 1, "explicit action should run on left click")
 
+local previousProjections = mapProjectionCalls
 layer:Update(0.2)
+assert(mapProjectionCalls == previousProjections, "stationary camera should reuse zone projections")
 assert(called == 1, "same view reuses marker data")
+layer:Update(2.1)
+assert(mapProjectionCalls > previousProjections and called == 1,
+    "native map availability should be rechecked without rebuilding unchanged marker data")
 combat = true
 namespace.InvalidatePins()
 layer:Update(0.2)

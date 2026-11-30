@@ -374,11 +374,21 @@ local function selectVisibleTiles(state)
     end
 end
 
-local function buildFaces(state, step, budget)
+-- When the same fine grid overflowed on the last redraw, count visible
+-- triangles before filling the face pool. Recheck at the current camera:
+-- a pan or tilt can bring the finer grid back under budget.
+local function visibleFace(a, b, c, w, h)
+    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) > 0.01
+        and (a.x >= 0 or b.x >= 0 or c.x >= 0) and (a.x <= w or b.x <= w or c.x <= w)
+        and (a.y >= 0 or b.y >= 0 or c.y >= 0) and (a.y <= h or b.y <= h or c.y <= h)
+end
+
+local function buildFaces(state, step, budget, countOnly)
     local count = 0
     local camera, terrain = state.camera, state.terrain
     local faces, pool = state.faces, state.facePool
     local upper, lower = state.upperRow, state.lowerRow
+    local width, height = camera.halfWidth * 2, camera.halfHeight * 2
     local cellYards = step / terrain.intervals * TILE_YARDS
     local left, top, right, bottom = WORLD_TILES, WORLD_TILES, 0, 0
 
@@ -391,13 +401,18 @@ local function buildFaces(state, step, budget)
                 projectRow(lower, camera, tile, terrain, row, firstColumn, lastColumn, step)
                 for column = 1, (lastColumn - firstColumn) / step do
                     local a, b, c, d = upper[column], lower[column], upper[column + 1], lower[column + 1]
-                    local previous = count
-                    count = placeFace(faces, pool, count, camera, a, b, c,
-                        (c.height - a.height) / cellYards, (b.height - a.height) / cellYards, tile.fileID)
-                    count = placeFace(faces, pool, count, camera, b, d, c,
-                        (d.height - b.height) / cellYards, (d.height - c.height) / cellYards, tile.fileID)
-                    for index = previous + 1, count do
-                        faces[index].terrainTile = tile
+                    if countOnly then
+                        if visibleFace(a, b, c, width, height) then count = count + 1 end
+                        if visibleFace(b, d, c, width, height) then count = count + 1 end
+                    else
+                        local previous = count
+                        count = placeFace(faces, pool, count, camera, a, b, c,
+                            (c.height - a.height) / cellYards, (b.height - a.height) / cellYards, tile.fileID)
+                        count = placeFace(faces, pool, count, camera, b, d, c,
+                            (d.height - b.height) / cellYards, (d.height - c.height) / cellYards, tile.fileID)
+                        for index = previous + 1, count do
+                            faces[index].terrainTile = tile
+                        end
                     end
                     if count > budget then
                         return count, false
@@ -823,7 +838,15 @@ local function updateMesh(state)
     local count, complete
     repeat
         local budget = step == intervals and MAX_FACES or target * 1.25
-        count, complete = buildFaces(state, step, budget)
+        local probe = state.renderStep and step < state.renderStep
+        count, complete = buildFaces(state, step, budget, probe)
+        if probe then
+            if complete then
+                count, complete = buildFaces(state, step, budget)
+            else
+                count = 0 -- no faces were written to the pool
+            end
+        end
         if complete then
             break
         end
@@ -1009,6 +1032,11 @@ local function applyFaceMaterial(state, index, texture, face)
 
     local red, green, blue, reliefLeft, reliefRight
     local blendMode = fileID and face.blendMode or "BLEND"
+    if blendMode == "ALPHAKEY" then
+        -- Blend cutout texels over the map already drawn behind them.
+        -- The native key mode can punch holes through the composed UI.
+        blendMode = "BLEND"
+    end
     if blendMode ~= material.blendMode then
         texture:SetBlendMode(blendMode)
         material.blendMode = blendMode

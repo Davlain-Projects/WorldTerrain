@@ -101,6 +101,15 @@ assert(first.anchor[1] == "CENTER" and first.anchor[4] == 40 and first.anchor[5]
 assert(first.target[1] == 0 and first.target[2] == 0 and first.target[3] == 0)
 local width, cameraX, cameraZ = first.width, first.camera[1], first.camera[3]
 
+-- The native widget can rebuild its camera as dressed appearance assets
+-- finish loading after its base model. A second load at the same camera
+-- must restore the map framing without another creature request.
+first.camera = { 0.5, 0, 1.5 }
+first.target = { 0, 0, 1 }
+first:Arrive(56789)
+assert(first.camera[1] == cameraX and first.camera[3] == cameraZ and first.target[3] == 0)
+assert(first.shown and first.alpha == 1 and not first.paused and #first.calls == 1)
+
 yaw, pitch, scale = math.pi / 2, math.pi / 3, 8
 layer:Draw({ candidate(123, 51, 52, 40/400, 50/400) })
 assert(#models() <= 2 and #first.calls == 1)

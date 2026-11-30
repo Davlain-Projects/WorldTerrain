@@ -2,7 +2,9 @@
 
 WorldTerrain adds an interactive 3D terrain view to the native World Map. Open the map with **M** and choose **3D** to inspect mountain passes, follow a quest objective or find a recorded NPC sighting. Choose **2D** to return to the map and position you were browsing when the native map supports it.
 
-WorldTerrain **0.5.0** targets WoW: Forever **1.60.1.71139** (interface **16001**). This public repository contains the addon source, the attributed observation atlas, the asset build tools and tests. An installable package requires a local build from a copy of the game. The generated height grids, geometry and texture caches stay in your local build directory.
+WorldTerrain **0.5.2** targets WoW: Forever **1.60.1.71139** (interface **16001**). This public repository contains the addon source, the attributed observation atlas, the asset build tools and tests. An installable package requires a local build from a copy of the game. The generated height grids, geometry and texture caches stay in your local build directory.
+
+Version 0.5.2 restores the map camera when an NPC's appearance finishes loading and keeps the terrain visible through gaps in foliage. The update also reduces repeated terrain, scenery and marker work while drawing the map.
 
 ## Install and use
 

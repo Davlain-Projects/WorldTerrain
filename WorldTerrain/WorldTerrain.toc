@@ -4,7 +4,7 @@
 ## Notes: Explore elevation on the world map in 3D.
 ## Notes-esES: Explora el relieve del mapa del mundo en 3D.
 ## Notes-esMX: Explora el relieve del mapa del mundo en 3D.
-## Version: 0.5.0
+## Version: 0.5.2
 ## OptionalDeps: Questie, SnetForever, RXPGuides, TomTom
 ## SavedVariables: WorldTerrainSettings, WorldTerrainAtlasObservations
 Data.xml
