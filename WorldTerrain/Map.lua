@@ -85,6 +85,23 @@ local text = spanish and {
     empty = "No hay datos de relieve instalados.",
     world = "Elige una región para explorar. Estás viendo %s.",
     missing = "Sin relieve para el mapa abierto. Estás viendo %s.",
+    searchPlaceholder = "Buscar ciudad, zona, servicio...",
+    searchClearTip = "Limpiar búsqueda",
+    searchKinds = {
+        city = "Ciudad",
+        zone = "Zona",
+        dungeon = "Mazmorra",
+        raid = "Banda",
+        flight = "Vuelo",
+        transport = "Transporte",
+        cave = "Cueva",
+        service = "Servicio",
+        quest = "Misión",
+        start = "Misión",
+        ["end"] = "Entrega",
+        npc = "PNJ",
+        route = "Guía",
+    },
 } or {
     title = "3D Terrain",
     show = "Show WorldTerrain 2D / 3D map",
@@ -161,7 +178,140 @@ local text = spanish and {
     empty = "No elevation data is installed.",
     world = "Choose a region to explore. Showing %s.",
     missing = "Terrain is unavailable for the open map. Showing %s.",
+    searchPlaceholder = "Search city, zone, service...",
+    searchClearTip = "Clear search",
+    searchKinds = {
+        city = "City",
+        zone = "Zone",
+        dungeon = "Dungeon",
+        raid = "Raid",
+        flight = "Flight",
+        transport = "Transport",
+        cave = "Cave",
+        service = "Service",
+        quest = "Quest",
+        start = "Quest",
+        ["end"] = "Turn-in",
+        npc = "NPC",
+        route = "Guide",
+    },
 }
+
+local ACCENT_FOLD = {
+    ["\195\128"] = "a", ["\195\129"] = "a", ["\195\130"] = "a", ["\195\131"] = "a", ["\195\132"] = "a", ["\195\133"] = "a",
+    ["\195\135"] = "c",
+    ["\195\136"] = "e", ["\195\137"] = "e", ["\195\138"] = "e", ["\195\139"] = "e",
+    ["\195\140"] = "i", ["\195\141"] = "i", ["\195\142"] = "i", ["\195\143"] = "i",
+    ["\195\145"] = "n",
+    ["\195\146"] = "o", ["\195\147"] = "o", ["\195\148"] = "o", ["\195\149"] = "o", ["\195\150"] = "o",
+    ["\195\153"] = "u", ["\195\154"] = "u", ["\195\155"] = "u", ["\195\156"] = "u",
+    ["\195\160"] = "a", ["\195\161"] = "a", ["\195\162"] = "a", ["\195\163"] = "a", ["\195\164"] = "a", ["\195\165"] = "a",
+    ["\195\167"] = "c",
+    ["\195\168"] = "e", ["\195\169"] = "e", ["\195\170"] = "e", ["\195\171"] = "e",
+    ["\195\172"] = "i", ["\195\173"] = "i", ["\195\174"] = "i", ["\195\175"] = "i",
+    ["\195\177"] = "n",
+    ["\195\178"] = "o", ["\195\179"] = "o", ["\195\180"] = "o", ["\195\181"] = "o", ["\195\182"] = "o",
+    ["\195\185"] = "u", ["\195\186"] = "u", ["\195\187"] = "u", ["\195\188"] = "u",
+}
+
+local function normalizeSearch(value)
+    if type(value) ~= "string" or value == "" then
+        return ""
+    end
+    local folded = value:gsub("\195[\128-\191]", ACCENT_FOLD):lower()
+    folded = folded:gsub("['\226\128\153]", "")
+    folded = folded:gsub("[_%-,%.:;/%(%)]", " ")
+    folded = folded:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    return folded
+end
+
+local CITY_NAMES = {
+    stormwind = { "Ventormenta", "Stormwind City", "ventormenta stormwind" },
+    orgrimmar = { "Orgrimmar", "Orgrimmar", "orgrimmar" },
+    thunder_bluff = { "Cima del Trueno", "Thunder Bluff", "cima del trueno thunder bluff" },
+    darnassus = { "Darnassus", "Darnassus", "darnassus" },
+    lordaeron = { "Entrañas · Lordaeron", "Lordaeron · Undercity", "entranas undercity lordaeron" },
+    ironforge_gate = { "Forjaz", "Ironforge Gate", "forjaz ironforge" },
+    goldshire = { "Villadorada", "Goldshire", "villadorada goldshire" },
+    sentinel_hill = { "Colina del Centinela", "Sentinel Hill", "colina del centinela sentinel hill" },
+    lakeshire = { "Villa del Lago", "Lakeshire", "villa del lago lakeshire" },
+    darkshire = { "Villa Oscura", "Darkshire", "villa oscura darkshire" },
+    booty_bay = { "Bahía del Botín", "Booty Bay", "bahia del botin booty bay" },
+    gromgol = { "Campamento Grom'gol", "Grom'gol Base Camp", "gromgol campamento gromgol" },
+    southshore = { "Costa Sur", "Southshore", "costa sur southshore" },
+    tarren_mill = { "Molino Tarren", "Tarren Mill", "molino tarren tarren mill" },
+    alterac_ruins = { "Ruinas de Alterac", "Alterac Ruins", "ruinas de alterac alterac ruins" },
+    menethil = { "Puerto de Menethil", "Menethil Harbor", "puerto de menethil menethil harbor" },
+    thelsamar = { "Thelsamar", "Thelsamar", "thelsamar" },
+    kharanos = { "Kharanos", "Kharanos", "kharanos" },
+    aerie_peak = { "Pico Nidal", "Aerie Peak", "pico nidal aerie peak" },
+    revantusk = { "Poblado Sañadiente", "Revantusk Village", "poblado sanadiente revantusk" },
+    hammerfall = { "Sentencia", "Hammerfall", "sentencia hammerfall" },
+    refuge_pointe = { "Refugio de la Zaga", "Refuge Pointe", "refugio de la zaga refuge pointe" },
+    lights_hope = { "Capilla de la Esperanza de la Luz", "Light's Hope Chapel", "capilla esperanza luz lights hope" },
+    andorhal = { "Andorhal", "Andorhal", "andorhal" },
+    brill = { "Rémol", "Brill", "remol brill" },
+    sepulcher = { "El Sepulcro", "The Sepulcher", "sepulcro sepulcher" },
+    kargath = { "Kargath", "Kargath", "kargath" },
+    thorium_point = { "Puesto del Torio", "Thorium Point", "puesto del torio thorium point" },
+    morgans_vigil = { "Vigilia de Morgan", "Morgan's Vigil", "vigilia de morgan morgans vigil" },
+    karazhan = { "Karazhan", "Karazhan", "karazhan" },
+    nethergarde = { "Castillo de Nethergarde", "Nethergarde Keep", "nethergarde" },
+    stonard = { "Rocal", "Stonard", "rocal stonard" },
+    farholde = { "Bastión Farholde", "Farholde Keep", "farholde" },
+    rogmar = { "Rog'mar", "Rog'mar", "rogmar" },
+    theramore = { "Isla Theramore", "Theramore Isle", "theramore" },
+    razor_hill = { "Cerrotajo", "Razor Hill", "cerrotajo razor hill" },
+    bloodhoof = { "Poblado Pezuña de Sangre", "Bloodhoof Village", "pezuna de sangre bloodhoof" },
+    crossroads = { "El Cruce", "The Crossroads", "el cruce crossroads" },
+    ratchet = { "Trinquete", "Ratchet", "trinquete ratchet" },
+    camp_taurajo = { "Campamento Taurajo", "Camp Taurajo", "taurajo" },
+    auberdine = { "Auberdine", "Auberdine", "auberdine" },
+    dolanaar = { "Dolanaar", "Dolanaar", "dolanaar" },
+    astranaar = { "Astranaar", "Astranaar", "astranaar" },
+    splintertree = { "Puesto del Hachazo", "Splintertree Post", "puesto del hachazo splintertree" },
+    sun_rock = { "Refugio Roca del Sol", "Sun Rock Retreat", "roca del sol sun rock" },
+    stonetalon_peak = { "Cima del Espolón", "Stonetalon Peak", "cima del espolon stonetalon peak" },
+    nijels_point = { "Punta de Nijel", "Nijel's Point", "punta de nijel nijels point" },
+    shadowprey = { "Aldea Cazasombras", "Shadowprey Village", "cazasombras shadowprey" },
+    feathermoon = { "Bastión Plumaluna", "Feathermoon Stronghold", "plumaluna feathermoon" },
+    camp_mojache = { "Campamento Mojache", "Camp Mojache", "mojache" },
+    freewind = { "Poblado Viento Libre", "Freewind Post", "viento libre freewind" },
+    gadgetzan = { "Gadgetzan", "Gadgetzan", "gadgetzan" },
+    cenarion_hold = { "Fuerte Cenarion", "Cenarion Hold", "fuerte cenarion cenarion hold" },
+    everlook = { "Vista Eterna", "Everlook", "vista eterna everlook" },
+    nighthaven = { "Amparo de la Noche", "Nighthaven", "amparo de la noche nighthaven" },
+    hyjal_summit = { "Cima Hyjal", "Hyjal Summit", "cima hyjal hyjal summit" },
+    shendralas = { "Shen'dralas", "Shen'dralas", "shendralas" },
+    zephras = { "Isla Zephras", "Zephras Isle", "isla zephras zephras isle" },
+    darkspear = { "Lanza Negra", "Darkspear", "lanza negra darkspear" },
+}
+
+local SERVICE_ROLE_KEYWORDS = {
+    Auctioneer = "subasta subastas casa de subastas auction auctioneer",
+    Banker = "banco banquero bank banker",
+    Innkeeper = "posada taberna tabernero posadero inn innkeeper",
+    Repair = "repar reparar reparacion herrero repair",
+    Mailbox = "correo buzon cartas mail mailbox",
+    ["Class Trainer"] = "instructor entrenador clase trainer class",
+    ["Portal Trainer"] = "instructor portales portal trainer",
+    ["Stable Master"] = "establo establos maestro de establos stable master",
+    ["Profession Trainer"] = "instructor profesion entrenador profession trainer",
+    ["Weapon Master"] = "maestro armas instructor weapon master trainer",
+    Transmogrifier = "transfiguracion transmog transmogrifier",
+    Barber = "peluqueria barbero barber",
+}
+
+local function formatCitySlug(slug)
+    local entry = CITY_NAMES[slug]
+    if entry then
+        return spanish and entry[1] or entry[2], entry[3]
+    end
+    local pretty = tostring(slug):gsub("_", " "):gsub("(%a)([%w']*)", function(first, rest)
+        return first:upper() .. rest
+    end)
+    return pretty, pretty
+end
 
 local localizedRegions = {
     Azeroth = spanish and "Reinos del Este" or "Eastern Kingdoms",
@@ -805,6 +955,324 @@ local function attachZoneLabels(viewer, getActiveRegion, hasPinInRect)
     end
 end
 
+local function addThinBorder(frame, r, g, b, a)
+    local top = frame:CreateTexture(nil, "BORDER")
+    top:SetPoint("TOPLEFT")
+    top:SetPoint("TOPRIGHT")
+    top:SetHeight(1)
+    top:SetColorTexture(r, g, b, a)
+    local bottom = frame:CreateTexture(nil, "BORDER")
+    bottom:SetPoint("BOTTOMLEFT")
+    bottom:SetPoint("BOTTOMRIGHT")
+    bottom:SetHeight(1)
+    bottom:SetColorTexture(r, g, b, a)
+    local left = frame:CreateTexture(nil, "BORDER")
+    left:SetPoint("TOPLEFT")
+    left:SetPoint("BOTTOMLEFT")
+    left:SetWidth(1)
+    left:SetColorTexture(r, g, b, a)
+    local right = frame:CreateTexture(nil, "BORDER")
+    right:SetPoint("TOPRIGHT")
+    right:SetPoint("BOTTOMRIGHT")
+    right:SetWidth(1)
+    right:SetColorTexture(r, g, b, a)
+end
+
+local SEARCH_KIND_BONUS = {
+    city = 8,
+    service = 7,
+    zone = 5,
+    dungeon = 4,
+    raid = 4,
+    flight = 3,
+    transport = 3,
+    quest = 2,
+    start = 2,
+    ["end"] = 2,
+    cave = 1,
+}
+
+local function makeSearchEntry(name, kind, region, x, y, span, extra)
+    if type(name) ~= "string" or name == "" or not region or not isNumber(x) or not isNumber(y) then
+        return nil
+    end
+    if x < 0 or x > 1 or y < 0 or y > 1 then
+        return nil
+    end
+    local aliasText = extra and extra.aliases or ""
+    local keywordText = extra and extra.keywords or ""
+    local kindLabel = (extra and extra.kindLabel) or (text.searchKinds and text.searchKinds[kind]) or kind
+    return {
+        name = name,
+        kind = kind,
+        kindLabel = kindLabel,
+        region = region,
+        x = x,
+        y = y,
+        span = span,
+        mapID = extra and extra.mapID or nil,
+        subtitle = extra and extra.subtitle or nil,
+        normName = normalizeSearch(name),
+        normAlias = normalizeSearch(aliasText),
+        normExtra = normalizeSearch(keywordText .. " " .. kindLabel),
+    }
+end
+
+local function buildSearchCatalog(regions)
+    local catalog = {}
+    local regionByKey, regionByContinent = {}, {}
+    for _, region in ipairs(regions) do
+        regionByKey[region.key] = region
+        if isNumber(region.continentID) and not regionByContinent[region.continentID] then
+            regionByContinent[region.continentID] = region
+        end
+    end
+    local ZoneInfo = addon.ZoneInfo
+    local data = addon.zoneData
+
+    local function toWorldGrid(region, north, west)
+        if not region or not isNumber(north) or not isNumber(west) then
+            return nil
+        end
+        if ZoneInfo and ZoneInfo.WorldToGrid then
+            return ZoneInfo.WorldToGrid(region, north, west)
+        end
+        return gridPosition(region, west, north)
+    end
+
+    local function add(entry)
+        if entry then
+            catalog[#catalog + 1] = entry
+        end
+    end
+
+    -- 1. All 59 detailed city views (addon.cityViews)
+    local cityNormSeen = {}
+    if type(addon.cityViews) == "table" then
+        for _, city in ipairs(addon.cityViews) do
+            local region = regionByKey[city.region]
+            if region and isNumber(city.x) and isNumber(city.y) then
+                local gx, gy = city.x / 64, city.y / 64
+                local displayName, aliases = formatCitySlug(city.name)
+                local citySpan = 1.4
+                if isNumber(city.width) and city.width > 0 then
+                    citySpan = math.max(0.75, math.min(2.0, (city.width / (SPAN_YARDS / 64)) * 1.15))
+                end
+                local entry = makeSearchEntry(displayName, "city", region, gx, gy, citySpan, {
+                    aliases = (aliases or "") .. " " .. tostring(city.name or ""),
+                    keywords = "ciudad pueblo capital city town",
+                })
+                if entry then
+                    add(entry)
+                    cityNormSeen[region.key .. ":" .. entry.normName] = true
+                end
+            end
+        end
+    end
+
+    -- 2. Zones from region.zones and addon.zoneData.zones
+    local seenMapIDs = {}
+    for _, region in ipairs(regions) do
+        for _, pos in ipairs(region.zones or {}) do
+            local mapID, gx, gy = pos[1], pos[2], pos[3]
+            if isNumber(mapID) and isNumber(gx) and isNumber(gy) then
+                seenMapIDs[mapID] = true
+                local info = not combatLocked() and mapInfo(mapID) or nil
+                local meta = data and data.zones and data.zones[mapID] or nil
+                local localName = info and plain(info.name) and type(info.name) == "string" and info.name ~= "" and info.name or nil
+                local enName = meta and meta.name or nil
+                local displayName = localName or enName
+                if displayName then
+                    local isCity = meta and meta.city == true
+                    local key = region.key .. ":" .. normalizeSearch(displayName)
+                    if not (isCity and cityNormSeen[key]) then
+                        local aliases = (localName and enName and localName ~= enName) and enName or ""
+                        add(makeSearchEntry(displayName, isCity and "city" or "zone", region, gx, gy,
+                            isCity and 1.2 or 6.0, {
+                                mapID = mapID,
+                                aliases = aliases,
+                                keywords = isCity and "ciudad capital city" or "zona zone",
+                            }))
+                    end
+                end
+            end
+        end
+    end
+    if data and type(data.zones) == "table" then
+        for mapID, meta in pairs(data.zones) do
+            if not seenMapIDs[mapID] and isNumber(meta.continent) then
+                local region = regionByContinent[meta.continent]
+                if region then
+                    local gx, gy = toWorldGrid(region, meta.north, meta.west)
+                    if gx and gy then
+                        local info = not combatLocked() and mapInfo(mapID) or nil
+                        local localName = info and plain(info.name) and type(info.name) == "string" and info.name ~= "" and info.name or nil
+                        local displayName = localName or meta.name
+                        local isCity = meta.city == true
+                        local key = region.key .. ":" .. normalizeSearch(displayName)
+                        if displayName and not (isCity and cityNormSeen[key]) then
+                            add(makeSearchEntry(displayName, isCity and "city" or "zone", region, gx, gy,
+                                isCity and 1.2 or 6.0, {
+                                    mapID = mapID,
+                                    aliases = (localName and meta.name and localName ~= meta.name) and meta.name or "",
+                                    keywords = isCity and "ciudad capital city" or "zona zone",
+                                }))
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 3. Dungeons & Raids, Flight Masters, Boats/Zeppelins, Caves from addon.zoneData
+    if type(data) == "table" then
+        for _, inst in ipairs(data.instances or {}) do
+            local region, gx, gy
+            if isNumber(inst.continent) then
+                region = regionByContinent[inst.continent]
+                if region then
+                    gx, gy = toWorldGrid(region, inst.north, inst.west)
+                end
+            elseif isNumber(inst.map) and isNumber(inst.mx) and isNumber(inst.my) then
+                for _, candidateRegion in ipairs(regions) do
+                    local px, py = pinGridPosition(candidateRegion, inst.map, inst.mx, inst.my)
+                    if px then
+                        region, gx, gy = candidateRegion, px, py
+                        break
+                    end
+                end
+            end
+            if region and gx and gy then
+                for _, wing in ipairs(inst.wings or {}) do
+                    if type(wing.name) == "string" and wing.name ~= "" then
+                        local kind = wing.raid and "raid" or "dungeon"
+                        add(makeSearchEntry(wing.name, kind, region, gx, gy, 1.4, {
+                            keywords = wing.raid and "banda raid instancia instance" or "mazmorra dungeon instancia instance",
+                        }))
+                    end
+                end
+            end
+        end
+
+        local seenFlights = {}
+        for _, node in pairs(data.flights and data.flights.nodes or {}) do
+            local region = isNumber(node.continent) and regionByContinent[node.continent] or nil
+            if region and type(node.name) == "string" and node.name ~= "" then
+                local gx, gy = toWorldGrid(region, node.north, node.west)
+                local fkey = region.key .. ":" .. normalizeSearch(node.name)
+                if gx and gy and not seenFlights[fkey] then
+                    seenFlights[fkey] = true
+                    add(makeSearchEntry(node.name, "flight", region, gx, gy, 1.4, {
+                        keywords = "vuelo maestro de vuelo grifo wyvern flight master taxi",
+                    }))
+                end
+            end
+        end
+
+        local seenTransports = {}
+        for _, tr in ipairs(data.transports or {}) do
+            local region = isNumber(tr.continent) and regionByContinent[tr.continent] or nil
+            if region and type(tr.route) == "string" and tr.route ~= "" then
+                local gx, gy = toWorldGrid(region, tr.north, tr.west)
+                if gx and gy then
+                    local tkey = region.key .. ":" .. normalizeSearch(tr.route)
+                    if not seenTransports[tkey] then
+                        seenTransports[tkey] = true
+                        local kw = tr.kind == "boat" and "barco puerto transporte boat ship dock"
+                            or (tr.kind == "zeppelin" and "zepelin torre transporte zeppelin" or "dirigible barco transporte airship")
+                        add(makeSearchEntry(tr.route, "transport", region, gx, gy, 1.6, {
+                            keywords = kw,
+                        }))
+                    end
+                end
+            end
+        end
+
+        for _, cave in ipairs(data.caves or {}) do
+            local region = isNumber(cave.continent) and regionByContinent[cave.continent] or nil
+            if region and type(cave.name) == "string" and cave.name ~= "" then
+                local gx, gy = toWorldGrid(region, cave.north, cave.west)
+                if gx and gy then
+                    add(makeSearchEntry(cave.name, "cave", region, gx, gy, 0.9, {
+                        keywords = "cueva mina cave mine",
+                    }))
+                end
+            end
+        end
+    end
+
+    return catalog
+end
+
+-- Word-aware hints for service pins that arrive without a serviceType.
+-- "prefix" entries match the start of any word ("subast" -> "subastas");
+-- "word" entries must be the whole word ("inn", never "dinner").
+local SERVICE_HINTS = {
+    { role = "Auctioneer", prefix = { "subast", "auction" } },
+    { role = "Banker", prefix = { "banco", "banquer", "bank" } },
+    { role = "Innkeeper", prefix = { "posad", "tabern", "innkeep" }, word = { "inn" } },
+    { role = "Repair", prefix = { "repar", "repair" } },
+    { role = "Mailbox", prefix = { "buzon", "correo", "mail" } },
+    { role = "Trainer", prefix = { "instructor", "trainer", "maestro" } },
+}
+
+local function hintHasRole(padded, hint)
+    for _, stem in ipairs(hint.prefix or {}) do
+        if padded:find(" " .. stem, 1, true) then return true end
+    end
+    for _, word in ipairs(hint.word or {}) do
+        if padded:find(" " .. word .. " ", 1, true) then return true end
+    end
+    return false
+end
+
+local function inferServiceKeywords(pin)
+    if pin.serviceType and SERVICE_ROLE_KEYWORDS[pin.serviceType] then
+        return SERVICE_ROLE_KEYWORDS[pin.serviceType]
+    end
+    local hint = normalizeSearch((pin.description or "") .. " " .. (pin.label or ""))
+    -- Any ASCII punctuation ("<Innkeeper>", "·" neighbours) separates words.
+    local padded = " " .. hint:gsub("[%p%c]", " ") .. " "
+    local extra = {}
+    for _, entry in ipairs(SERVICE_HINTS) do
+        if hintHasRole(padded, entry) then
+            if entry.role == "Trainer" then
+                extra[#extra + 1] = SERVICE_ROLE_KEYWORDS["Class Trainer"] .. " " .. SERVICE_ROLE_KEYWORDS["Profession Trainer"]
+            else
+                extra[#extra + 1] = SERVICE_ROLE_KEYWORDS[entry.role]
+            end
+        end
+    end
+    return table.concat(extra, " ")
+end
+addon.InferServiceKeywords = inferServiceKeywords
+
+local function scoreSearchEntry(entry, query, activeRegion)
+    local base = 0
+    if entry.normName == query then
+        base = 100
+    elseif entry.normName:sub(1, #query) == query then
+        base = 82
+    elseif (" " .. entry.normName):find(" " .. query, 1, true) then
+        base = 68
+    elseif entry.normName:find(query, 1, true) then
+        base = 52
+    elseif entry.normAlias ~= "" and (entry.normAlias:sub(1, #query) == query or (" " .. entry.normAlias):find(" " .. query, 1, true)) then
+        base = 64
+    elseif entry.normAlias ~= "" and entry.normAlias:find(query, 1, true) then
+        base = 46
+    elseif entry.normExtra ~= "" and (entry.normExtra:sub(1, #query) == query or (" " .. entry.normExtra):find(" " .. query, 1, true)) then
+        base = entry.kind == "service" and 58 or 38
+    elseif entry.normExtra ~= "" and entry.normExtra:find(query, 1, true) then
+        base = entry.kind == "service" and 42 or 26
+    end
+    if base == 0 then
+        return 0
+    end
+    local regionBonus = (activeRegion and entry.region == activeRegion) and 14 or 0
+    return base + regionBonus + (SEARCH_KIND_BONUS[entry.kind] or 0)
+end
+
 local function isOpenMapLoaded()
     if type(OpenMapAPI) == "table" then
         return true
@@ -904,6 +1372,96 @@ local function installOnMap(map, buttonAnchor, canvas)
     reset:SetPoint("RIGHT", zoomIn, "LEFT", -6, 0)
     local locate = makeButton("WorldTerrainLocate", toolbar, text.locate, 98, text.locateTip)
 
+    -- Compact integrated quick-search bar (cities, zones, dungeons, flights, caves, active services).
+    local searchBox = CreateFrame("EditBox", "WorldTerrainSearch", toolbar)
+    searchBox:SetSize(160, 23)
+    if searchBox.EnableMouse then
+        searchBox:EnableMouse(true)
+    end
+    if searchBox.SetAutoFocus then
+        searchBox:SetAutoFocus(false)
+    end
+    if searchBox.SetFontObject then
+        searchBox:SetFontObject(GameFontHighlightSmall)
+    end
+    if searchBox.SetTextInsets then
+        searchBox:SetTextInsets(6, 20, 0, 0)
+    end
+    if searchBox.SetMaxLetters then
+        searchBox:SetMaxLetters(64)
+    end
+    local searchBg = searchBox:CreateTexture(nil, "BACKGROUND")
+    searchBg:SetAllPoints()
+    searchBg:SetColorTexture(0.05, 0.04, 0.03, 0.88)
+    addThinBorder(searchBox, 0.62, 0.50, 0.28, 0.85)
+    local searchPlaceholder = searchBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    searchPlaceholder:SetPoint("LEFT", searchBox, "LEFT", 6, 0)
+    searchPlaceholder:SetPoint("RIGHT", searchBox, "RIGHT", -20, 0)
+    searchPlaceholder:SetJustifyH("LEFT")
+    if searchPlaceholder.SetWordWrap then
+        searchPlaceholder:SetWordWrap(false)
+    end
+    searchPlaceholder:SetTextColor(0.68, 0.63, 0.52)
+    searchPlaceholder:SetText(text.searchPlaceholder)
+
+    local searchClear = CreateFrame("Button", "WorldTerrainSearchClear", searchBox)
+    searchClear:SetSize(18, 18)
+    searchClear:SetPoint("RIGHT", searchBox, "RIGHT", -2, 0)
+    local clearLabel = searchClear:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    clearLabel:SetPoint("CENTER", 0, 0)
+    clearLabel:SetText("×")
+    clearLabel:SetTextColor(0.95, 0.82, 0.52)
+    searchClear:SetHighlightTexture([[Interface\Buttons\UI-Common-MouseHilight]], "ADD")
+    setTooltip(searchClear, text.searchClearTip)
+    searchClear:Hide()
+
+    local MAX_SEARCH_RESULTS = 8
+    local searchResults = CreateFrame("Frame", "WorldTerrainSearchResults", overlay)
+    searchResults:SetSize(260, 24)
+    searchResults:SetPoint("TOPLEFT", searchBox, "BOTTOMLEFT", 0, -2)
+    searchResults:EnableMouse(true)
+    if searchResults.SetFrameLevel and toolbar.GetFrameLevel then
+        searchResults:SetFrameLevel(math.max(toolbar:GetFrameLevel() + 20, overlay:GetFrameLevel() + 25))
+    end
+    local resultsBg = searchResults:CreateTexture(nil, "BACKGROUND")
+    resultsBg:SetAllPoints()
+    resultsBg:SetColorTexture(0.06, 0.05, 0.04, 0.96)
+    addThinBorder(searchResults, 0.72, 0.56, 0.30, 0.92)
+    searchResults:Hide()
+
+    local searchRows = {}
+    local currentMatches = {}
+    local onSelectSearchResult
+    for index = 1, MAX_SEARCH_RESULTS do
+        local row = CreateFrame("Button", "WorldTerrainSearchRow" .. index, searchResults)
+        row:SetHeight(22)
+        row:SetPoint("TOPLEFT", searchResults, "TOPLEFT", 3, -(3 + (index - 1) * 22))
+        row:SetPoint("TOPRIGHT", searchResults, "TOPRIGHT", -3, -(3 + (index - 1) * 22))
+        local hi = row:CreateTexture(nil, "HIGHLIGHT")
+        hi:SetAllPoints()
+        hi:SetColorTexture(0.85, 0.68, 0.35, 0.24)
+        local tag = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        tag:SetPoint("RIGHT", row, "RIGHT", -5, 0)
+        tag:SetJustifyH("RIGHT")
+        tag:SetTextColor(0.74, 0.68, 0.56)
+        local title = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        title:SetPoint("LEFT", row, "LEFT", 5, 0)
+        title:SetPoint("RIGHT", tag, "LEFT", -6, 0)
+        title:SetJustifyH("LEFT")
+        if title.SetWordWrap then
+            title:SetWordWrap(false)
+        end
+        title:SetTextColor(0.98, 0.92, 0.78)
+        row.titleText, row.tagText = title, tag
+        row:SetScript("OnClick", function(self)
+            if self.entry and onSelectSearchResult then
+                onSelectSearchResult(self.entry)
+            end
+        end)
+        row:Hide()
+        searchRows[index] = row
+    end
+
     local compact
     local hint
     local coordsText
@@ -921,8 +1479,16 @@ local function installOnMap(map, buttonAnchor, canvas)
     end
 
     local function layoutToolbar(width)
-        local narrow = width < 720
+        local narrow = width < 860
         selector:SetWidth(narrow and width > 0 and math.max(90, math.min(152, width - 270)) or 152)
+        local searchWidth
+        if narrow then
+            searchWidth = width > 0 and math.max(96, math.min(260, width - 284)) or 150
+        else
+            searchWidth = math.max(120, math.min(220, width - 706))
+        end
+        searchBox:SetWidth(searchWidth)
+        searchResults:SetWidth(math.max(250, searchWidth))
         if compact == narrow then
             return
         end
@@ -936,10 +1502,12 @@ local function installOnMap(map, buttonAnchor, canvas)
         mode3D:ClearAllPoints()
         layers:ClearAllPoints()
         objects:ClearAllPoints()
+        searchBox:ClearAllPoints()
         if narrow then
             mode2D:SetPoint("LEFT", selector, "RIGHT", 6, 0)
             mode3D:SetPoint("LEFT", mode2D, "RIGHT", 2, 0)
             locate:SetPoint("TOPLEFT", toolbar, "TOPLEFT", 10, -34)
+            searchBox:SetPoint("LEFT", locate, "RIGHT", 6, 0)
             layers:SetPoint("TOPRIGHT", toolbar, "TOPRIGHT", -10, -7)
             objects:SetPoint("RIGHT", layers, "LEFT", -5, 0)
         else
@@ -947,6 +1515,7 @@ local function installOnMap(map, buttonAnchor, canvas)
             mode3D:SetPoint("LEFT", mode2D, "RIGHT", 2, 0)
             layers:SetPoint("LEFT", mode3D, "RIGHT", 6, 0)
             objects:SetPoint("LEFT", layers, "RIGHT", 5, 0)
+            searchBox:SetPoint("LEFT", objects, "RIGHT", 8, 0)
             locate:SetPoint("RIGHT", reset, "LEFT", -6, 0)
         end
         if coordsText and hint then
@@ -992,6 +1561,11 @@ local function installOnMap(map, buttonAnchor, canvas)
     viewer = addon.CreateViewer(overlay)
     viewer:SetPoint("TOPLEFT", toolbar, "BOTTOMLEFT")
     viewer:SetPoint("BOTTOMRIGHT", footer, "TOPRIGHT")
+    if searchResults.SetFrameLevel then
+        local baseLevel = viewer.overlayLevel
+            or math.max(toolbar:GetFrameLevel() + 20, overlay:GetFrameLevel() + 25)
+        searchResults:SetFrameLevel(baseLevel + 20)
+    end
     layoutToolbar(overlay:GetWidth())
 
     local function syncViewModeButtons()
@@ -1395,6 +1969,153 @@ local function installOnMap(map, buttonAnchor, canvas)
         updateTelemetry()
     end
 
+    local staticSearchCatalog
+    local function closeSearchDropdown(clearFocus)
+        searchResults:Hide()
+        if clearFocus and searchBox.ClearFocus then
+            searchBox:ClearFocus()
+        end
+    end
+
+    onSelectSearchResult = function(entry)
+        if not entry or not entry.region then
+            return
+        end
+        closeSearchDropdown(true)
+        if entry.region ~= activeRegion then
+            showRegion(entry.region, entry.x, entry.y, entry.span)
+            chosenRegion = true
+        else
+            local focused = viewer.FocusMapPoint and viewer:FocusMapPoint(entry.x, entry.y, entry.span)
+            if not focused then
+                showRegion(entry.region, entry.x, entry.y, entry.span)
+            elseif viewer.OnViewChanged then
+                viewer:OnViewChanged()
+            end
+        end
+        if entry.mapID and zoneCard and (not addon.IsPinLayerEnabled or addon.IsPinLayerEnabled("zoneCard")) then
+            zoneCard:SetZone(activeRegion, entry.mapID, pinGridPosition)
+        end
+        updateTelemetry()
+    end
+
+    local function refreshSearchResults()
+        local raw = searchBox:GetText() or ""
+        local hasText = raw ~= ""
+        searchPlaceholder:SetShown(not hasText)
+        searchClear:SetShown(hasText)
+        local query = normalizeSearch(raw)
+        if query == "" then
+            currentMatches = {}
+            searchResults:Hide()
+            return
+        end
+        if not staticSearchCatalog then
+            staticSearchCatalog = buildSearchCatalog(regions)
+        end
+        local scored = {}
+        local seenActive = {}
+        for _, entry in ipairs(staticSearchCatalog) do
+            local score = scoreSearchEntry(entry, query, activeRegion)
+            if score > 0 then
+                scored[#scored + 1] = { entry = entry, score = score }
+                if activeRegion and entry.region == activeRegion then
+                    seenActive[entry.kind .. ":" .. entry.normName] = true
+                end
+            end
+        end
+        if pinLayer and activeRegion and type(pinLayer.pins) == "table" then
+            for _, pin in ipairs(pinLayer.pins) do
+                if type(pin.label) == "string" and pin.label ~= "" and isNumber(pin.x) and isNumber(pin.y) then
+                    local normLabel = normalizeSearch(pin.label)
+                    if not seenActive[pin.kind .. ":" .. normLabel] then
+                        local pinSpan = pin.focusSpan
+                            or (pin.kind == "service" and 0.32)
+                            or (pin.kind == "npc" and 0.24)
+                            or ((pin.kind == "quest" or pin.kind == "start" or pin.kind == "end") and 0.48)
+                            or (pin.kind == "cave" and 0.85)
+                            or 1.4
+                        local extraKw = (pin.description or "") .. " " .. (pin.serviceType or "")
+                        if pin.kind == "service" then
+                            extraKw = extraKw .. " " .. inferServiceKeywords(pin)
+                        elseif text.pinKinds and text.pinKinds[pin.kind] then
+                            extraKw = extraKw .. " " .. text.pinKinds[pin.kind]
+                        end
+                        local kindLabel = (pin.kind == "service" and pin.description and pin.description ~= "" and pin.description)
+                            or (text.searchKinds and text.searchKinds[pin.kind]) or pin.kind
+                        local entry = makeSearchEntry(pin.label, pin.kind, activeRegion, pin.x, pin.y, pinSpan, {
+                            kindLabel = kindLabel,
+                            keywords = extraKw,
+                        })
+                        if entry then
+                            local score = scoreSearchEntry(entry, query, activeRegion)
+                            if score > 0 then
+                                scored[#scored + 1] = { entry = entry, score = score }
+                                seenActive[pin.kind .. ":" .. normLabel] = true
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        table.sort(scored, function(a, b)
+            if a.score ~= b.score then return a.score > b.score end
+            return a.entry.name < b.entry.name
+        end)
+        currentMatches = {}
+        local count = math.min(#scored, MAX_SEARCH_RESULTS)
+        for index = 1, MAX_SEARCH_RESULTS do
+            local row = searchRows[index]
+            if index <= count then
+                local entry = scored[index].entry
+                currentMatches[index] = entry
+                row.entry = entry
+                row.titleText:SetText(entry.name)
+                local tagText = entry.kindLabel
+                if entry.region and entry.region ~= activeRegion and entry.region.title then
+                    tagText = tagText .. " · " .. entry.region.title
+                end
+                row.tagText:SetText(tagText)
+                row:Show()
+            else
+                row.entry = nil
+                row:Hide()
+            end
+        end
+        if count > 0 then
+            searchResults:SetHeight(6 + count * 22)
+            searchResults:Show()
+        else
+            searchResults:Hide()
+        end
+    end
+
+    searchBox:SetScript("OnTextChanged", function()
+        refreshSearchResults()
+    end)
+    searchBox:SetScript("OnEditFocusGained", function()
+        if (searchBox:GetText() or "") ~= "" then
+            refreshSearchResults()
+        end
+    end)
+    searchBox:SetScript("OnEscapePressed", function()
+        closeSearchDropdown(true)
+    end)
+    searchBox:SetScript("OnEnterPressed", function()
+        if currentMatches[1] then
+            onSelectSearchResult(currentMatches[1])
+        else
+            closeSearchDropdown(true)
+        end
+    end)
+    searchClear:SetScript("OnClick", function()
+        searchBox:SetText("")
+        -- OnTextChanged arrives after this handler returns; refresh now so the
+        -- clear button and placeholder update in the same frame.
+        refreshSearchResults()
+        closeSearchDropdown(true)
+    end)
+
     local function openSelectedMap(mapID, opening)
         lastMapID = isNumber(mapID) and mapID or nil
         local region, x, y, span = selectedMapView(regions, lastMapID)
@@ -1420,6 +2141,7 @@ local function installOnMap(map, buttonAnchor, canvas)
     end
 
     local function show2D(transfer)
+        closeSearchDropdown(true)
         overlay:Hide()
         toggle:SetText("3D")
         markedRegion, markedX, markedY, markedFacing = nil, nil, nil, nil

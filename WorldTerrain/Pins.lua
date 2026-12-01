@@ -15,13 +15,21 @@ local ART = {
     start = { "!", 1, 0.88, 0.50, 36, "quests", atlas = "QuestNormal" },
     ["end"] = { "?", 1, 0.92, 0.62, 64, "quests", atlas = "UI-QuestPoi-QuestBangTurnIn", medallion = true },
     npc = { "•", 0.83, 0.90, 0.77, 12, "npcs", texture = [[Interface\Minimap\Tracking\Target]] },
-    service = { "S", 0.96, 0.88, 0.56, 26, "services", texture = [[Interface\Minimap\Tracking\Innkeeper]] },
+    service = { "S", 0.96, 0.88, 0.56, 26, "services", texture = [[Interface\Minimap\Tracking\Innkeeper]], medallion = true, medallionAlways = true },
     route = { "›", 0.74, 0.88, 1, 74, "guides", atlas = "Waypoint-MapPin-Untracked" },
-    dungeon = { "D", 0.48, 0.79, 1.00, 44, "dungeons", texture = MEDIA_PATH .. "pin_dungeon.tga" },
-    raid = { "B", 0.40, 0.92, 0.60, 48, "dungeons", texture = MEDIA_PATH .. "pin_raid.tga" },
-    flight = { "F", 0.95, 0.82, 0.48, 34, "flights", texture = MEDIA_PATH .. "pin_flight_neutral.tga" },
-    transport = { "T", 0.65, 0.85, 0.98, 32, "transports", texture = MEDIA_PATH .. "pin_boat.tga" },
-    cave = { "^", 0.82, 0.74, 0.62, 16, "caves", texture = MEDIA_PATH .. "pin_cave.tga" },
+    dungeon = { "D", 0.48, 0.79, 1.00, 44, "dungeons", texture = MEDIA_PATH .. "pin_dungeon.tga", medallion = true, medallionAlways = true },
+    raid = { "B", 0.40, 0.92, 0.60, 48, "dungeons", texture = MEDIA_PATH .. "pin_raid.tga", medallion = true, medallionAlways = true },
+    flight = { "F", 0.95, 0.82, 0.48, 34, "flights", texture = MEDIA_PATH .. "pin_flight_neutral.tga", medallion = true, medallionAlways = true },
+    transport = { "T", 0.65, 0.85, 0.98, 32, "transports", texture = MEDIA_PATH .. "pin_boat.tga", medallion = true, medallionAlways = true },
+    cave = { "^", 0.82, 0.74, 0.62, 16, "caves", texture = MEDIA_PATH .. "pin_cave.tga", medallion = true, medallionAlways = true },
+}
+local CITY_ZOOM_SPAN = 2.2
+local KEY_CITY_SERVICE_RANK = {
+    Auctioneer = 1,
+    Banker = 2,
+    Innkeeper = 3,
+    flight = 4,
+    Mailbox = 5,
 }
 
 local function public(value)
@@ -283,7 +291,8 @@ local function collectPins(layer, context)
             end
             local pin = {
                 x = x, y = y, mapX = candidate.x, mapY = candidate.y, mapID = mapID,
-                kind = kind, label = label, source = stringValue(candidate.source) or provider,
+                kind = kind, serviceType = stringValue(candidate.serviceType),
+                label = label, source = stringValue(candidate.source) or provider,
                 description = stringValue(candidate.description),
                 details = public(candidate.details) and type(candidate.details) == "table" and candidate.details or nil,
                 maxSpan = number(candidate.maxSpan) and candidate.maxSpan > 0 and candidate.maxSpan or nil,
@@ -359,7 +368,7 @@ local function canFocusQuest(layer, pin)
 end
 
 local function canFocusWorldPOI(layer, pin)
-    return pin and isWorldPOIKind(pin.kind) and layer.viewer.FocusMapPoint
+    return pin and (isWorldPOIKind(pin.kind) or pin.kind == "service") and layer.viewer.FocusMapPoint
 end
 
 local function canActivatePin(layer, pin)
@@ -440,10 +449,16 @@ local function makePinFrame(layer, parent)
     end
 
     local backing = frame:CreateTexture(nil, "BACKGROUND")
-    backing:SetAllPoints()
+    backing:SetSize(26, 26)
+    backing:SetPoint("CENTER", frame, "CENTER", 0, 0)
     frame.backing = backing
     if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("UI-QuestPoi-QuestNumber") then
         backing:SetAtlas("UI-QuestPoi-QuestNumber")
+        frame.hasMedallion = true
+    elseif backing:SetTexture([[Interface\Minimap\UI-Minimap-Background]]) ~= false then
+        frame.hasMedallion = true
+    else
+        backing:SetColorTexture(0.06, 0.05, 0.04, 0.85)
         frame.hasMedallion = true
     end
     local hover = frame:CreateTexture(nil, "HIGHLIGHT")
@@ -462,6 +477,12 @@ local function makePinFrame(layer, parent)
     label:SetShadowColor(0, 0, 0, 1)
     label:SetShadowOffset(1, -1)
     frame.label = label
+    local labelBg = frame:CreateTexture(nil, "ARTWORK")
+    labelBg:SetColorTexture(0.04, 0.04, 0.05, 0.72)
+    labelBg:SetPoint("TOPLEFT", label, "TOPLEFT", -4, 2)
+    labelBg:SetPoint("BOTTOMRIGHT", label, "BOTTOMRIGHT", 4, -2)
+    labelBg:Hide()
+    frame.labelBg = labelBg
 
     frame:SetScript("OnEnter", function(self)
         showTooltip(self, layer)
@@ -501,7 +522,8 @@ local function makePinFrame(layer, parent)
                     elseif canFocusQuest(layer, pin) then
                         span = math.min(layer.viewer:GetViewSpan() or QUEST_FOCUS_SPAN, QUEST_FOCUS_SPAN)
                     elseif canFocusWorldPOI(layer, pin) then
-                        local targetSpan = pin.focusSpan or 1.8
+                        local defaultSpan = pin.kind == "service" and 0.35 or 1.8
+                        local targetSpan = pin.focusSpan or defaultSpan
                         span = math.min(layer.viewer:GetViewSpan() or targetSpan, targetSpan)
                     end
                 end
@@ -540,7 +562,15 @@ local function setPinArt(frame, pin, style)
     elseif not style.texture or frame.icon:SetTexture(style.texture) == false then
         visible = false
     end
-    frame.backing:SetShown(visible and not custom and style.medallion and frame.hasMedallion or false)
+    local showBacking = visible and frame.hasMedallion and (style.medallionAlways or (not custom and style.medallion)) or false
+    frame.backing:SetShown(showBacking)
+    frame.icon:ClearAllPoints()
+    if showBacking and style.medallionAlways then
+        frame.icon:SetSize(18, 18)
+        frame.icon:SetPoint("CENTER", frame, "CENTER", 0, 0)
+    else
+        frame.icon:SetAllPoints()
+    end
     frame.icon:SetShown(visible)
     frame.sign:SetShown(not visible)
     frame.sign:SetText(style[1])
@@ -562,6 +592,9 @@ local function showPin(layer, frame, candidate, showLabel)
     end
     setPinArt(frame, pin, style)
     frame.label:SetShown(showLabel)
+    if frame.labelBg then
+        frame.labelBg:SetShown(showLabel)
+    end
     if showLabel then
         frame.label:SetText(pin.label)
     end
@@ -575,6 +608,9 @@ local function hidePins(layer, start)
             GameTooltip:Hide()
         end
         frame.pin, frame.nearby = nil, nil
+        if frame.labelBg then
+            frame.labelBg:Hide()
+        end
         frame:Hide()
     end
 end
@@ -601,6 +637,21 @@ local function screenCandidates(layer)
         return a.score == b.score and a.pin.label < b.pin.label or a.score > b.score
     end)
     return candidates, width, span
+end
+
+local function keyCityServiceRole(pin)
+    if not pin then return nil end
+    if pin.kind == "flight" then return "flight" end
+    if pin.kind ~= "service" then return nil end
+    if pin.serviceType and KEY_CITY_SERVICE_RANK[pin.serviceType] then
+        return pin.serviceType
+    end
+    local hint = ((pin.description or "") .. " " .. (pin.label or "")):lower()
+    if hint:find("auction", 1, true) or hint:find("subast", 1, true) then return "Auctioneer" end
+    if hint:find("bank", 1, true) or hint:find("banco", 1, true) then return "Banker" end
+    if hint:find("innkeep", 1, true) or hint:find("posad", 1, true) or hint:find("tabern", 1, true) then return "Innkeeper" end
+    if hint:find("mailbox", 1, true) or hint:find("buz", 1, true) or hint:find("correo", 1, true) then return "Mailbox" end
+    return nil
 end
 
 local function pinLayout(layer)
@@ -635,35 +686,88 @@ local function pinLayout(layer)
         end
     end
 
-    local labelsEnabled = addon.IsPinLayerEnabled("labels") and span < 6
-    local labelsUsed = 0
     for index, candidate in ipairs(placed) do
         local frame = layer.frames[index]
         if not frame then
             frame = makePinFrame(layer, layer.pinParent)
             layer.frames[index] = frame
         end
-        local showLabel = false
+        candidate.frame = frame
         candidate.right = candidate.x + 11
-        if labelsEnabled and labelsUsed < 8 then
-            frame.label:SetText(candidate.pin.label)
-            local right = candidate.x + 17 + frame.label:GetStringWidth()
-            if right < width - 8 then
-                showLabel = true
-                for _, other in ipairs(placed) do
-                    if other ~= candidate and other.x > candidate.x and math.abs(candidate.y - other.y) < 19
-                        and other.x - 12 < right then
-                        showLabel = false
-                        break
+        candidate.showLabel = false
+    end
+
+    local labelsEnabled = addon.IsPinLayerEnabled("labels") and span < 6
+    if labelsEnabled then
+        local labelsUsed = 0
+        local maxLabels = 8
+        local function tryPlaceLabel(candidate)
+            if candidate.showLabel or labelsUsed >= maxLabels then
+                return false
+            end
+            candidate.frame.label:SetText(candidate.pin.label)
+            local labelLeft = candidate.x + 11
+            local right = candidate.x + 21 + candidate.frame.label:GetStringWidth()
+            if right >= width - 8 then
+                return false
+            end
+            for _, other in ipairs(placed) do
+                if other ~= candidate and math.abs(candidate.y - other.y) < 19 then
+                    local otherLeft = other.x - 12
+                    local otherRight = other.showLabel and (other.right + 4) or (other.x + 12)
+                    if labelLeft < otherRight and right > otherLeft then
+                        return false
                     end
                 end
-                if showLabel then
-                    labelsUsed = labelsUsed + 1
-                    candidate.right = right
+            end
+            candidate.showLabel = true
+            candidate.right = right
+            labelsUsed = labelsUsed + 1
+            return true
+        end
+
+        -- At city zoom (span < 2.2), prioritize key city services (Auctioneer, Banker,
+        -- Innkeeper, Flight Master, Mailbox) before quests/other pins consume label slots.
+        if span < CITY_ZOOM_SPAN then
+            local keyCandidates = {}
+            for _, candidate in ipairs(placed) do
+                local role = keyCityServiceRole(candidate.pin)
+                if role then
+                    keyCandidates[#keyCandidates + 1] = {
+                        candidate = candidate,
+                        role = role,
+                        rank = KEY_CITY_SERVICE_RANK[role] or 9,
+                    }
                 end
             end
+            table.sort(keyCandidates, function(a, b)
+                if a.rank ~= b.rank then return a.rank < b.rank end
+                if a.candidate.score ~= b.candidate.score then return a.candidate.score > b.candidate.score end
+                return a.candidate.pin.label < b.candidate.pin.label
+            end)
+            -- Pass 1a: one visible label per key service role first
+            local seenRole = {}
+            for _, entry in ipairs(keyCandidates) do
+                if not seenRole[entry.role] and tryPlaceLabel(entry.candidate) then
+                    seenRole[entry.role] = true
+                end
+            end
+            -- Pass 1b: remaining key city services (up to 5 key labels max so quests still have room)
+            for _, entry in ipairs(keyCandidates) do
+                if labelsUsed >= 5 then break end
+                tryPlaceLabel(entry.candidate)
+            end
         end
-        showPin(layer, frame, candidate, showLabel)
+
+        -- Pass 2: remaining label slots in normal priority order
+        for _, candidate in ipairs(placed) do
+            if labelsUsed >= maxLabels then break end
+            tryPlaceLabel(candidate)
+        end
+    end
+
+    for _, candidate in ipairs(placed) do
+        showPin(layer, candidate.frame, candidate, candidate.showLabel)
     end
     hidePins(layer, #placed + 1)
     layer.visibleCount = #placed

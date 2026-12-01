@@ -27,6 +27,9 @@ local HIGH_GROUND_OVERLAYS = 1400
 local FOOTPRINT_PADDING = 0.015
 local FOOTPRINT_FEATHER = 0.036
 local FOOTPRINT_RADIUS = FOOTPRINT_PADDING + FOOTPRINT_FEATHER
+-- Maximum vertical offset from exact terrain for snapping scenery onto a coarse mesh.
+-- Keeps grounded buildings seated on hills without pulling down genuinely aerial structures.
+local GROUND_SNAP_LIMIT = 30
 local WATER_CELLS = 64
 local GROUND_START_PIXELS_PER_YARD = 0.55
 local GROUND_FULL_PIXELS_PER_YARD = 1.12
@@ -1041,9 +1044,11 @@ local function updateMesh(state, orbitPitch)
         local reservedDetail = not painted and opacity >= 0.025 and min(detailCapacity, terrainCount) or 0
         local detailReserve = is3D and not high and reservedDetail or 0
         local sceneBudget = min(maxFaces - count - detailReserve, sceneCap)
+        state.renderStep = step
+        local adjustHeight = step > 1 and state.adjustSceneryHeight or nil
         scenery = ns.AppendScenery(state.scenery, state.regionKey, camera,
             state.visibleLeft, state.visibleTop, state.visibleRight, state.visibleBottom,
-            panning, sceneBudget, project, state.putObjectFace, putFootprint, high, orbitPitch)
+            panning, sceneBudget, project, state.putObjectFace, putFootprint, high, orbitPitch, adjustHeight)
         count = count + scenery
         if state.hasGroundFootprint then
             local groundCap = high and HIGH_GROUND_OVERLAYS or MAX_GROUND_OVERLAYS
@@ -2038,6 +2043,21 @@ function ns.CreateViewer(parent)
     end
     state.putFootprint = function(left, top, right, bottom)
         addFootprint(state, left, top, right, bottom)
+    end
+    state.adjustSceneryHeight = function(x, y, height)
+        local terrain, step = state.terrain, state.renderStep
+        if not terrain or not step or step <= 1 or step > terrain.intervals then
+            return 0
+        end
+        local exact = getHeightAt(terrain, x, y, 1)
+        if not exact or abs(height - exact) > GROUND_SNAP_LIMIT then
+            return 0
+        end
+        local coarse = getHeightAt(terrain, x, y, step)
+        if not coarse then
+            return 0
+        end
+        return coarse - exact
     end
 
     function frame:ResetView()

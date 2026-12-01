@@ -32,8 +32,11 @@ NEUTRAL = (146, 136, 115)
 # Yards of ground to export beyond the visible circle. High mountains in
 # front of the city cover part of the view even when they are far away.
 GROUND_MARGIN = 600
-# Closer limits for places that a distant mountain would hide.
-NEAR_GROUND = {"menethil": 160}
+# Closer limits for places that need a tighter ground export.
+NEAR_GROUND = {}
+# Farther limits for places whose high cliffs or tall surrounding ridges
+# project past the default ground margin (Teldrassil ocean, Dun Morogh wall).
+FAR_GROUND = {"darnassus": 1500, "menethil": 800}
 # Yards of objects to export beyond the visible circle.
 OBJECT_MARGIN = 160
 # Farther limits for places with high towers in front of them.
@@ -59,6 +62,9 @@ GIANT_TREE = 150
 GIANT_RISE = 100
 # Models with a wide, flat crown that looks like a solid block from above.
 FLAT_CROWNS = {202050}
+# Tall exterior buildings completely outside the visible circle that rise this
+# far above the city's ground hide in the directions where they cover inner ones.
+EXTERIOR_TOWER_RISE = 100
 # Name: world ID, center (north and west, in yards), and the radius to show.
 PLACES = {
     # Capitals.
@@ -166,7 +172,9 @@ def project(points, yaw, pitch, base):
 
 def ground_margin(name):
     """Return how far beyond the visible circle to export the ground."""
-    return NEAR_GROUND.get(name, GROUND_MARGIN)
+    if name in NEAR_GROUND:
+        return NEAR_GROUND[name]
+    return FAR_GROUND.get(name, GROUND_MARGIN)
 
 
 def object_margin(name):
@@ -182,6 +190,13 @@ def visible_faces(textures):
 def is_tree(file_id, modes, tall):
     """Tell tall leafy models from other scenery."""
     return file_id not in NOT_TREES and tall >= TREE_HEIGHT and np.mean((modes & 3) == 1) >= TREE_LEAVES
+
+
+def is_exterior_tower(points, city, ground):
+    """Tell tall buildings completely outside the visible circle from city buildings."""
+    return (len(points) > 0
+            and float(np.hypot(points[:, 0], points[:, 1]).min()) > city["outer"]
+            and float(points[:, 2].max()) >= ground + EXTERIOR_TOWER_RISE)
 
 
 def hidden_directions(tree, buildings, city):
@@ -280,7 +295,7 @@ def export(client, library, terrain, placements, textures, name, output):
     reach = city["outer"] + object_margin(name)
     archive = ClientArchive(library, client)
     vertices, faces, coords, materials, modes = [], [], [], [], []
-    buildings, trees = [], []
+    buildings, trees, exterior_towers = [], [], []
     meshes, base = {}, 0
     try:
         read_texture = texture_reader(archive.read, textures)
@@ -310,6 +325,8 @@ def export(client, library, terrain, placements, textures, name, output):
             local = to_local(placed, city)
             if kind == "wmo":
                 buildings.append(local[::max(1, len(local) // 500)])
+                if is_exterior_tower(local, city, ground):
+                    exterior_towers.append(len(vertices))
             elif is_tree(file_id, mode[visible], np.ptp(local[:, 2])):
                 trees.append((len(vertices), file_id))
             vertices.append(local)
@@ -321,6 +338,8 @@ def export(client, library, terrain, placements, textures, name, output):
         hidden = np.zeros(len(vertices), np.uint16)
         for index, file_id in trees:
             hidden[index] = tree_directions(file_id, vertices[index], buildings, city, ground)
+        for index in exterior_towers:
+            hidden[index] = hidden_directions(vertices[index], buildings, city)
         hidden_from = np.repeat(hidden, [len(part) for part in faces])
         materials = np.concatenate(materials)
         missing = []

@@ -152,15 +152,18 @@ assert(total == 10 and drawn[1] == 2 and drawn[5] == 2 and not reads[offset + 1]
 -- Giant flat crowns would cover whole zones. They must not be drawn or use
 -- the faces of other objects, which still appear after them.
 do
-    local crown = 202050
-    local saved = township[1]
-    township[1] = placement(crown, 120)
-    fixture(crown, 8, 60, "m2")
-    fixture(2, 2, 30, "m2")
-    drawn, total = draw(2, 0.5, false, 8)
-    assert(not drawn[crown] and not reads[crown], "a giant flat crown must stay hidden")
-    assert(drawn[2] == 2 and total == 2, "other props must use the faces that it would take")
-    township[1] = saved
+    local saved1, saved2 = township[1], township[2]
+    local normalTree = 202056
+    for _, crown in ipairs({ 202050, 202057, 202058 }) do
+        township[1] = placement(crown, 120)
+        township[2] = placement(normalTree, 132)
+        fixture(crown, 8, 60, "m2")
+        fixture(normalTree, 2, 30, "m2")
+        drawn, total = draw(2, 0.5, false, 8)
+        assert(not drawn[crown] and not reads[crown], "giant flat crown " .. crown .. " must stay hidden")
+        assert(drawn[normalTree] == 2 and total == 2, "normal trees must use the faces that a giant crown would take")
+    end
+    township[1], township[2] = saved1, saved2
     fixture(2, 2)
 end
 
@@ -213,7 +216,9 @@ do
     end
 end
 
--- Without a cost bonus, buildings go first only in a still view.
+-- High detail keeps buildings ahead of props both still and while dragging,
+-- letting leftover faces go to props without reserving a still-only prop share
+-- during a tight drag.
 for id = 1, 3 do
     fixture(id, 100, nil, "m2")
     fixture(id + 3, 300, 10)
@@ -222,8 +227,35 @@ end
 drawn, total = draw(6, 0.5, false, 500, true)
 assert(total == 500 and (drawn[4] or drawn[5] or drawn[6]) == 300, "a still view must draw a building first")
 drawn, total = draw(6, 0.5, true, 500, true)
+assert(total == 500 and (drawn[4] or drawn[5] or drawn[6]) == 300,
+    "high-detail dragging must prioritize buildings over props")
+drawn, total = draw(6, 0.5, true, 300, true)
+assert(total == 300 and (drawn[4] or drawn[5] or drawn[6]) == 300 and not drawn[1],
+    "high-detail dragging must not reserve faces for props when a building fits")
+drawn, total = draw(6, 0.5, true, 500, false)
 assert(total == 300 and drawn[1] == 100 and drawn[2] == 100 and drawn[3] == 100,
-    "dragging must keep props in their ranked order")
+    "standard-detail dragging must keep props in their ranked order")
+
+-- High-detail dragging retains buildings even when crowded past the old 42-object cap.
+do
+    local crowd = {}
+    fixture(701, 20, 45, "m2")
+    fixture(702, 40, 10, "wmo")
+    for index = 1, 45 do
+        crowd[index] = placement(701, 120)
+    end
+    crowd[46] = placement(702, 240)
+    ns.objectTiles.Fixture[0] = table.concat(crowd)
+    camera.span = 0.5
+    local crowdDrawn = {}
+    local crowdTotal = ns.AppendScenery(scene, "Fixture", camera, 0, 0, 1, 1, true, 60, project,
+        function(sum, _, _, _, _, key)
+            crowdDrawn[key] = (crowdDrawn[key] or 0) + 1
+            return sum + 1
+        end, nil, true)
+    assert(crowdDrawn[702] == 40 and crowdDrawn[701] == 20 and crowdTotal == 60,
+        "high-detail dragging must keep a distant building past 42 crowded props")
+end
 
 -- A cheap large building can go ahead of a nearer expensive one, only in high detail.
 fixture(1, 600)
@@ -233,6 +265,22 @@ drawn = draw(2, 0.5, false, 610, true)
 assert(drawn[2] == 30 and not drawn[1], "faces should go to the building that shows more for its cost")
 drawn = draw(2, 0.5, false, 610)
 assert(drawn[1] == 600 and not drawn[2], "standard detail must keep its original priority")
+-- A large harbor dock (value ~1) must outrank a closer small high-face tower (value < 0.5)
+-- in high detail without penalizing standard detail.
+do
+    local saved1, saved2 = township[1], township[2]
+    township[1] = placement(1, 120)
+    township[2] = placement(2, 180)
+    fixture(1, 360, 20)
+    fixture(2, 400, 100)
+    drawn = draw(2, 0.5, true, 420, true)
+    assert(drawn[2] == 400 and not drawn[1],
+        "high detail must favor a large dock over a closer small expensive tower")
+    drawn = draw(2, 0.5, true, 420, false)
+    assert(drawn[1] == 360 and not drawn[2],
+        "standard detail must keep its distance-first priority")
+    township[1], township[2] = saved1, saved2
+end
 -- For the same number of faces, the larger building shows more of the city.
 fixture(1, 300)
 fixture(2, 300, 300)
@@ -343,4 +391,38 @@ do
     assert(drawOrbit()[201], "an oversized list must fall back to the full packed tile")
 end
 
+-- Optional ground-height offset snaps grounded models to coarse terrain without
+-- changing lighting or breaking calls that omit the callback.
+do
+    ns.objectTiles.Fixture[0] = township[1]
+    camera.span = 0.5
+    local baseHeight, baseY, baseLight
+    ns.AppendScenery(scene, "Fixture", camera, 0, 0, 1, 1, false, 12, project,
+        function(sum, a, _, _, _, _, light)
+            if not baseHeight then
+                baseHeight, baseY, baseLight = a.height, a.y, light
+            end
+            return sum + 1
+        end)
+    local shiftedHeight, shiftedY, shiftedLight
+    local calledX, calledY, calledH
+    ns.AppendScenery(scene, "Fixture", camera, 0, 0, 1, 1, false, 12, project,
+        function(sum, a, _, _, _, _, light)
+            if not shiftedHeight then
+                shiftedHeight, shiftedY, shiftedLight = a.height, a.y, light
+            end
+            return sum + 1
+        end, nil, false, nil,
+        function(x, y, h)
+            calledX, calledY, calledH = x, y, h
+            return -12
+        end)
+    assert(calledX and calledY and calledH == 0, "adjustHeight must receive candidate world coords and height")
+    assert(math.abs((shiftedHeight - baseHeight) - (-12)) < 1e-6,
+        "adjustHeight must shift projected vertex height by the returned delta")
+    assert(math.abs((shiftedY - baseY) - (-12)) < 1e-6,
+        "adjustHeight must shift projected screen coordinates by the same delta")
+    assert(math.abs(shiftedLight - baseLight) < 1e-6,
+        "vertical height snapping must not alter face lighting")
+end
 print("Scene near-detail budget and baseline fallback checks passed")

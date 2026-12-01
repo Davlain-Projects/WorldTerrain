@@ -1165,4 +1165,94 @@ viewer:SetViewMode("3d")
 update()
 assert(viewer:ProjectMapPoint(centerX, centerY), "switching back from orthographic 2D to 3D must restore 3D projection")
 
+-- Coarse terrain mesh (step > 1) snaps grounded buildings to the rendered surface
+-- while leaving genuinely aerial structures untouched.
+do
+    local savedSamples = ns.samples
+    local savedModels = ns.objectModels
+    local savedGet = ns.GetObjectModel
+    local savedTiles = ns.objectTiles
+    ns.samples = 17
+    -- Peak at grid node (9, 9) = +24 yards; even-grid nodes around it are 0, so
+    -- any step >= 2 renders height 0 at (9, 9) while exact step 1 is +24.
+    local peakKey = tileKey
+    ns.terrain.hillSnap = {
+        tiles = { [peakKey] = fixture(17, function(col, row)
+            return (col == 9 and row == 9) and 24 or 0
+        end) },
+    }
+    local flatMarker = {
+        vertices = { -8, -8, 0, 8, -8, 0, 0, 8, 0 },
+        faces = { 1, 2, 3 },
+        colors = { 0xBD8556 },
+        materials = string.char(1),
+        textureIDs = { 0 },
+    }
+    ns.objectModels = {
+        [801] = { kind = "wmo", radius = 40, faceCount = 1 },
+        [802] = { kind = "wmo", radius = 40, faceCount = 1 },
+    }
+    local aerialMarker = {
+        vertices = { -8, -8, 0, 8, -8, 0, 0, 8, 0 },
+        faces = { 1, 2, 3 },
+        colors = { 0x66AAFF },
+        materials = string.char(1),
+        textureIDs = { 0 },
+    }
+    ns.GetObjectModel = function(id)
+        if id == 801 then return flatMarker end
+        if id == 802 then return aerialMarker end
+    end
+    local pos = heightBytes(math.floor((9 / 16) * (1600 / 3) * 32 + 0.5))
+    local zeroRot = heightBytes(0)
+    local scale1 = heightBytes(1024)
+    local groundedRec = string.char(801 % 256, math.floor(801 / 256), 0, 0) .. pos .. pos
+        .. heightBytes(24 * 8) .. zeroRot .. zeroRot .. zeroRot .. scale1
+    local aerialRec = string.char(802 % 256, math.floor(802 / 256), 0, 0) .. pos .. pos
+        .. heightBytes(124 * 8) .. zeroRot .. zeroRot .. zeroRot .. scale1
+    ns.objectTiles = { hillSnap = { [peakKey] = groundedRec .. aerialRec } }
+
+    local snapViewer = ns.CreateViewer(CreateFrame("Frame"))
+    local function redrawSnap() snapViewer.scripts.OnUpdate(snapViewer, 1 / 20) end
+    local px, py = (14 + 9 / 16) / 64, (21 + 9 / 16) / 64
+    -- Zoomed out enough to force renderStep > 1 while keeping scenery visible (span = 6).
+    assert(snapViewer:SetTerrain("hillSnap", px, py, 6))
+    snapViewer:SetHighDetail(true)
+    snapViewer:Rotate(0, -math.rad(27)) -- tilt to 35 deg so height difference is clearly visible on Y
+    redrawSnap()
+
+    local function findFaceYByColor(targetViewer, rByte, gByte, bByte)
+        for _, child in ipairs(targetViewer.children) do
+            for _, texture in ipairs(child.textures) do
+                if texture.visible and texture.color and #texture.vertices == 4 and texture.width == 1 then
+                    local c = texture.color
+                    -- Compare hue ratios (lighting scales RGB uniformly)
+                    if rByte > bByte and c[1] > c[3] * 1.3 then
+                        return (texture.vertices[1][2] + texture.vertices[2][2] + texture.vertices[3][2]) / 3
+                    elseif bByte > rByte and c[3] > c[1] * 1.3 then
+                        return (texture.vertices[1][2] + texture.vertices[2][2] + texture.vertices[3][2]) / 3
+                    end
+                end
+            end
+        end
+    end
+
+    local _, coarseGroundY = snapViewer:ProjectMapPoint(px, py)
+    local _, exactGroundY = snapViewer:ProjectWorldPoint(px, py, 24)
+    local _, aerialExpectedY = snapViewer:ProjectWorldPoint(px, py, 124)
+    assert(math.abs(exactGroundY - coarseGroundY) > 2,
+        "test fixture must have a visible height gap between coarse and exact terrain")
+
+    local groundedY = findFaceYByColor(snapViewer, 0xBD, 0x85, 0x56)
+    local aerialY = findFaceYByColor(snapViewer, 0x66, 0xAA, 0xFF)
+    assert(groundedY and aerialY, "both grounded and aerial buildings must render")
+    assert(math.abs(groundedY - coarseGroundY) < 1.5,
+        "grounded building on coarse hill must snap to the rendered terrain surface")
+    assert(math.abs(aerialY - aerialExpectedY) < 1.5,
+        "aerial structure >30 yards above ground must keep its true altitude")
+
+    ns.samples, ns.objectModels, ns.GetObjectModel, ns.objectTiles = savedSamples, savedModels, savedGet, savedTiles
+    ns.terrain.hillSnap = nil
+end
+
 print("Renderer checks passed")

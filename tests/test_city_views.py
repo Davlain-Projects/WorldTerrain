@@ -10,9 +10,11 @@ import numpy as np
 from PIL import Image
 
 from tools.build_terrain import water_mask, water_surface
-from tools.city_views import (CITIES, CLOSED_CEILINGS, FAR_OBJECTS, NEAR_GROUND, edge_mask, encode_blp, grid_center, ground_margin,
-                              hidden_directions, is_tree, make_city, object_margin, pack, project, to_local, tree_directions, view_files,
-                              visible_faces)
+from tools.city_views import (CITIES, CLOSED_CEILINGS, FAR_GROUND, FAR_OBJECTS, NEAR_GROUND, edge_mask, encode_blp, grid_center,
+                              ground_margin, hidden_directions, is_exterior_tower, is_tree, make_city, object_margin, pack, project,
+                              to_local, tree_directions, view_files, visible_faces)
+from tools.render_city_views import (ONE_SIDED, double_sided_walls, foundation_skirts, frontal_ground_clip,
+                                     frontal_object_clip, surface_height_grid)
 
 TILE_YARDS = 1600 / 3
 
@@ -98,9 +100,11 @@ class CityViewTest(unittest.TestCase):
     def test_ground_reaches_mountains_that_rise_in_front_of_the_city(self):
         # A peak 350 yards above the center hides ground this far away.
         self.assertGreaterEqual(ground_margin("orgrimmar"), 350 / math.tan(math.radians(CITIES["orgrimmar"]["pitch"])))
-        # A distant mountain would cover half of Menethil Harbor.
-        self.assertLess(ground_margin("menethil"), ground_margin("orgrimmar"))
+        # High cliffs (Darnassus) and tall surrounding ridges (Menethil) need extra ground reach.
+        self.assertGreater(ground_margin("darnassus"), ground_margin("orgrimmar"))
+        self.assertGreater(ground_margin("menethil"), ground_margin("orgrimmar"))
         self.assertTrue(set(NEAR_GROUND) <= set(CITIES))
+        self.assertTrue(set(FAR_GROUND) <= set(CITIES))
 
     def test_tall_towers_outside_zephras_are_complete(self):
         # The tower's base is 654 yards from the center, beyond the usual limit.
@@ -226,6 +230,169 @@ class CityViewTest(unittest.TestCase):
         self.assertFalse(is_tree(190121, solid, 60))
         # A windmill also has cutout sails.
         self.assertFalse(is_tree(204144, leaves, 60))
+
+    def test_exterior_towers_are_identified_outside_outer_only(self):
+        city = dict(CITIES["zephras"], base=659.0)
+        # Tall tower far outside outer (like Zephras's distant white towers at r ~ 654).
+        far_tower = np.array([[100.0, -640.0, 650.0], [140.0, -600.0, 1080.0]])
+        self.assertTrue(is_exterior_tower(far_tower, city, city["base"]))
+        # Low cottage outside outer stays visible.
+        low_cottage = np.array([[340.0, 0.0, 650.0], [370.0, 20.0, 700.0]])
+        self.assertFalse(is_exterior_tower(low_cottage, city, city["base"]))
+        # Tall tower inside the visible circle belongs to the city and stays visible.
+        inner_tower = np.array([[0.0, 0.0, 650.0], [30.0, 30.0, 1080.0]])
+        self.assertFalse(is_exterior_tower(inner_tower, city, city["base"]))
+
+    def test_frontal_ground_clip_hides_only_tall_foreground_mountains_outside_outer(self):
+        city = dict(make_city(1, 0, 0, 170), base=100.0)
+        # Flat terrain tile covering [-1000, 1000] x [-1000, 1000] at z = 100, with a tall mountain to the south (y = -450).
+        size = 2000.0
+        n = 65
+        heights = np.full((n, n), 100.0, dtype=np.float32)
+        across, down = np.meshgrid(np.linspace(0, 1, n), np.linspace(0, 1, n))
+        gx = -1000.0 + across * size
+        gy = 1000.0 - down * size
+        heights[(np.abs(gx) < 120) & (gy < -350) & (gy > -600)] = 600.0
+        grids = [(-1000.0, 1000.0, size, heights)]
+
+        # Direction 0 looks north (yaw=0), so y < 0 is in front of the city toward the camera.
+        pts = np.array([
+            [0.0, 0.0, 100.0],      # City center (inside outer) -> never clipped
+            [0.0, -100.0, 500.0],   # High cliff inside outer -> never clipped
+            [0.0, -450.0, 100.0],   # Flat foreground ground outside outer -> never clipped
+            [0.0, -450.0, 600.0],   # Tall foreground mountain outside outer -> CLIPPED (> 0)
+            [0.0, 450.0, 600.0],    # Tall background mountain behind city -> never clipped
+        ])
+        north = frontal_ground_clip(pts, grids, city, yaw=0.0)
+        self.assertLessEqual(north[0], 0.0)
+        self.assertLessEqual(north[1], 0.0)
+        self.assertLessEqual(north[2], 0.0)
+        self.assertGreater(north[3], 0.0)
+        self.assertLessEqual(north[4], 0.0)
+
+        # Looking south (yaw=pi), the south mountain is now BEHIND the city and stays visible.
+        south = frontal_ground_clip(pts, grids, city, yaw=math.pi)
+        self.assertLessEqual(south[3], 0.0)
+        self.assertGreater(south[4], 0.0)
+
+    def test_frontal_ground_clip_uses_water_level_at_coastal_lip(self):
+        city = dict(make_city(0, 0, 0, 260), base=10.0)
+        size = 2000.0
+        n = 65
+        seabed = np.full((n, n), -40.0, dtype=np.float32)
+        # Water surface at z = 0 across the entire tile.
+        water = np.array([[[u, v, 0.0] for u, v in ((0, 0), (1, 0), (1, 1), (0, 1))]], dtype=np.float32)
+        # Populate every water cell along the grid.
+        xs = np.linspace(0, 1, n)
+        grid_u, grid_v = np.meshgrid(xs, xs)
+        water_all = np.stack((grid_u, grid_v, np.zeros_like(grid_u)), axis=-1).reshape(-1, 1, 3)
+        surface = surface_height_grid(seabed, water_all)
+        self.assertEqual(float(surface.min()), 0.0)
+        grids = [(-1000.0, 1000.0, size, surface)]
+        # Water surface just outside outer (y = -340, z = 0) must NOT be clipped.
+        vals = frontal_ground_clip(np.array([[0.0, -340.0, 0.0]]), grids, city, yaw=0.0)
+        self.assertLessEqual(vals[0], 0.0)
+
+    def test_frontal_object_clip_hides_trees_on_clipped_mountains_only(self):
+        city = dict(make_city(1, 0, 0, 170), base=100.0)
+        size = 2000.0
+        n = 65
+        heights = np.full((n, n), 100.0, dtype=np.float32)
+        across, down = np.meshgrid(np.linspace(0, 1, n), np.linspace(0, 1, n))
+        gx = -1000.0 + across * size
+        gy = 1000.0 - down * size
+        heights[(np.abs(gx) < 120) & (gy < -350) & (gy > -600)] = 600.0
+        grids = [(-1000.0, 1000.0, size, heights)]
+
+        # Tree on clipped mountain vs tree on flat foreground ground vs tree inside city.
+        objs = np.array([
+            [0.0, -450.0, 620.0],   # On clipped mountain -> CLIPPED (> 0)
+            [250.0, -450.0, 130.0], # On flat foreground ground -> NOT clipped (<= 0)
+            [0.0, -50.0, 130.0],    # Inside city -> NOT clipped (<= 0)
+        ])
+        vals = frontal_object_clip(objs, grids, city, yaw=0.0)
+        self.assertGreater(vals[0], 0.0)
+        self.assertLessEqual(vals[1], 0.0)
+        self.assertLessEqual(vals[2], 0.0)
+
+    def test_double_sided_walls_clears_walls_and_roofs_but_keeps_ceilings(self):
+        # 0: vertical wall (nz = 0), 1: upward roof (nz = +1), 2: downward ceiling (nz = -1)
+        verts = np.array([
+            [0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 10.0],
+            [0.0, 0.0, 10.0], [10.0, 0.0, 10.0], [0.0, 10.0, 10.0],
+            [0.0, 0.0, 8.0], [0.0, 10.0, 8.0], [10.0, 0.0, 8.0],
+        ], dtype=np.float32)
+        tris = np.array([[0, 1, 2], [3, 4, 5], [6, 7, 8]], dtype=np.int32)
+        modes = np.array([ONE_SIDED | 1, ONE_SIDED, ONE_SIDED], dtype=np.uint8)
+        updated, count = double_sided_walls(verts, tris, modes)
+        self.assertEqual(count, 2)
+        # Vertical wall keeps cutout bit (1) but drops ONE_SIDED.
+        self.assertEqual(int(updated[0]), 1)
+        # Upward roof drops ONE_SIDED.
+        self.assertEqual(int(updated[1]), 0)
+        # Downward ceiling keeps ONE_SIDED (avoids loose floating rocks in Orgrimmar).
+        self.assertEqual(int(updated[2]), ONE_SIDED)
+
+    def test_foundation_skirts_ground_wide_dry_bases_and_skip_water_bridges_and_eaves(self):
+        city = dict(make_city(0, 0, 0, 200), base=59.0)
+        n = 65
+        grids = [(-500.0, 500.0, 1000.0, np.full((n, n), 59.0, dtype=np.float32))]
+
+        def make_quad(x0, x1, y0, y1, z):
+            pts = np.array([[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]], dtype=np.float32)
+            return pts, np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int32)
+
+        def make_box(x0, x1, y0, y1, z0, z1):
+            # Floor at z0 + 4 vertical walls up to z1 (open at bottom edge z0).
+            pts = np.array([
+                [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+                [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+            ], dtype=np.float32)
+            tris = np.array([
+                [0, 1, 2], [0, 2, 3],
+                [0, 1, 5], [0, 5, 4],
+                [1, 2, 6], [1, 6, 5],
+                [2, 3, 7], [2, 7, 6],
+                [3, 0, 4], [3, 4, 7],
+            ], dtype=np.int32)
+            return pts, tris
+
+        # 1. Wide dry elevated building (28x28 yd at z=120) + overhanging roof eave (z=138) -> extrudes from z=120 only.
+        bv, bt = make_box(-14, 14, -14, 14, 120.0, 136.0)
+        ev, et = make_quad(-16, 16, -16, 16, 138.0)
+        verts = np.concatenate((bv, ev), axis=0)
+        tris = np.concatenate((bt, et + len(bv)), axis=0)
+        texs = np.array([999] * 2 + [777] * 8 + [555] * 2, dtype=np.uint32)  # 777 is dominant wall texture
+        modes = np.zeros(len(tris), dtype=np.uint8)
+        hidden = np.zeros(len(tris), dtype=np.uint16)
+
+        sv, st, suv, stex = foundation_skirts(verts, tris, texs, modes, hidden, grids, np.zeros((0, 2)), city)
+        self.assertGreater(len(st), 0)
+        self.assertEqual(set(stex.tolist()), {777})
+        # Top of skirts must be at base (z=120), NEVER at overhanging roof eave (z=138), bottom buried below z=59.
+        self.assertLessEqual(float(sv[:, 2].max()), 121.0)
+        self.assertLess(float(sv[:, 2].min()), 59.0)
+
+        # 2. Same platform over water -> ZERO skirts generated (protects docks/harbors).
+        water_xy = np.array([[x, y] for x in range(-20, 21, 4) for y in range(-20, 21, 4)], dtype=np.float64)
+        _, st_w, _, _ = foundation_skirts(verts, tris, texs, modes, hidden, grids, water_xy, city)
+        self.assertEqual(len(st_w), 0)
+
+        # 3. Narrow suspension bridge (6 yd wide over dry canyon) -> ZERO skirts generated.
+        br_v, br_t = make_quad(-3, 3, -40, 40, 110.0)
+        _, st_br, _, _ = foundation_skirts(
+            br_v, br_t, np.full(len(br_t), 777, np.uint32),
+            np.zeros(len(br_t), np.uint8), np.zeros(len(br_t), np.uint16), grids, np.zeros((0, 2)), city
+        )
+        self.assertEqual(len(st_br), 0)
+
+        # 4. Floating sky-island (gap > 150 yd, like Zephras) -> ZERO skirts generated.
+        sky_v, sky_t = make_quad(-20, 20, -20, 20, 660.0)
+        _, st_sky, _, _ = foundation_skirts(
+            sky_v, sky_t, np.full(len(sky_t), 777, np.uint32),
+            np.zeros(len(sky_t), np.uint8), np.zeros(len(sky_t), np.uint16), grids, np.zeros((0, 2)), city
+        )
+        self.assertEqual(len(st_sky), 0)
 
 
 if __name__ == "__main__":
