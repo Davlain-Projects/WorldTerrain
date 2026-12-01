@@ -13,15 +13,17 @@ local ORBIT_TILE_LIMIT = 128
 -- Buildings that cover more ground for each face show more of a city.
 -- Yards of radius, divided by the square root of the face count.
 local BASE_VALUE = 4
+local MIN_VALUE = 0.5
 local MAX_VALUE = 3
 -- Keep some trees and props even when a city could use every face.
 local PROP_SHARE = 0.1
 local DEFAULT_COLOR = 0x9A8C73
 -- Trees with giant, flat crowns. From above they look like solid blocks and
--- cover towns and most of some zones, such as Moonglade.
+-- cover towns and most of some zones, such as Moonglade and Teldrassil.
 local GIANT_CROWNS = {
     [201902] = true, [201915] = true, [201936] = true, [201938] = true,
-    [202050] = true, [202271] = true, [202858] = true, [7549686] = true,
+    [202050] = true, [202057] = true, [202058] = true, [202271] = true,
+    [202858] = true, [7549686] = true,
 }
 local TO_RADIANS = math.pi / 18000
 local min, max, floor, abs = math.min, math.max, math.floor, math.abs
@@ -155,11 +157,11 @@ local function scanPlacements(scene, camera, left, top, right, bottom, tiles, li
                                 local distance = (dx / camera.halfWidth) ^ 2 + (dy / camera.halfHeight) ^ 2
                                 -- Keep buildings near the camera target ahead
                                 -- of distant meshes with oversized bounds.
-                                local score = min(radius, relevanceLimit) * (isBuilding and 2 or 1)
+                                local score = min(radius, relevanceLimit) * (isBuilding and (highDetail and 4 or 2) or 1)
                                     / (1 + 5 * distance)
                                 if highDetail and isBuilding and (model.faceCount or 0) > 0 then
                                     local value = model.radius * scale / (BASE_VALUE * sqrt(model.faceCount))
-                                    score = score * max(1, min(MAX_VALUE, value))
+                                    score = score * max(MIN_VALUE, min(MAX_VALUE, value))
                                 end
                                 keepCandidate(scene, limit, score, id, bytes, offset, x, y, height, scale)
                             end
@@ -300,7 +302,7 @@ local function putBuildingsFirst(scene)
     return faces
 end
 
-local function projectVertices(points, candidate, model, camera, project, collectBounds)
+local function projectVertices(points, candidate, model, camera, project, collectBounds, heightOffset)
     local bytes, offset = candidate.bytes, candidate.offset
     local rx = signed16(uint16(bytes, offset + 10)) * TO_RADIANS
     local ry = signed16(uint16(bytes, offset + 12)) * TO_RADIANS
@@ -309,6 +311,7 @@ local function projectVertices(points, candidate, model, camera, project, collec
     local cy, sy = cos(ry), sin(ry)
     local cz, sz = cos(rz), sin(rz)
     local unitScale = candidate.scale / TILE_YARDS
+    local baseHeight = candidate.height + (heightOffset or 0)
     local left, top, right, bottom = math.huge, math.huge, -math.huge, -math.huge
 
     for index = 1, #model.vertices, 3 do
@@ -325,7 +328,7 @@ local function projectVertices(points, candidate, model, camera, project, collec
         local secondX, secondZ = cx * x + sx * firstZ, -sx * x + cx * firstZ
         point.worldX = candidate.x + (sy * secondX + cy * firstY) * unitScale
         point.worldY = candidate.y + (cy * secondX - sy * firstY) * unitScale
-        point.height = candidate.height + secondZ * candidate.scale
+        point.height = baseHeight + secondZ * candidate.scale
         point.x, point.y, point.forward = project(camera, point.worldX, point.worldY, point.height)
         if collectBounds then
             left, right = min(left, point.worldX), max(right, point.worldX)
@@ -348,8 +351,8 @@ local function faceLight(a, b, c)
     return (0.48 * nx + 0.43 * ny - 0.76 * nz) / length
 end
 
-local function placeModel(points, candidate, model, camera, project, putFace, remaining, count, putFootprint)
-    local left, top, right, bottom = projectVertices(points, candidate, model, camera, project, putFootprint)
+local function placeModel(points, candidate, model, camera, project, putFace, remaining, count, putFootprint, heightOffset)
+    local left, top, right, bottom = projectVertices(points, candidate, model, camera, project, putFootprint, heightOffset)
     local previous = count
     local width, height = camera.halfWidth * 2, camera.halfHeight * 2
     local textureIDs, uvs = model.textureIDs, model.uvs
@@ -397,7 +400,7 @@ local function placeModel(points, candidate, model, camera, project, putFace, re
     return count
 end
 
-function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dragging, budget, project, putFace, putFootprint, highDetail, minimumPitch)
+function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dragging, budget, project, putFace, putFootprint, highDetail, minimumPitch, adjustHeight)
     scene.regionKey = nil
     local tiles = regionKey and ns.objectTiles and ns.objectTiles[regionKey]
     local maxScenerySpan = highDetail and 18 or MAX_SCENERY_SPAN
@@ -408,17 +411,21 @@ function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dr
     for index = #scene.candidates, 1, -1 do
         scene.candidates[index] = nil
     end
-    local candidateLimit = dragging and (highDetail and 42 or 24) or (highDetail and 96 or 44)
+    local candidateLimit = dragging and (highDetail and 64 or 24) or (highDetail and 96 or 44)
     -- The viewer supplies its pitch bound only during a close rotation.
     if dragging or camera.span > NEAR_MODEL_SPAN or (minimumPitch and camera.pitch < minimumPitch) then
         minimumPitch = nil
     end
     scanPlacements(scene, camera, left, top, right, bottom, tiles, candidateLimit, project, highDetail, minimumPitch)
     scene.regionKey = regionKey
-    -- The small dragging budget shows more when props keep their own rank.
+    -- High detail keeps buildings ahead of props both still and while dragging.
+    -- Only a still view reserves a share of faces for props.
     local propReserve = 0
-    if highDetail and not dragging then
-        propReserve = min(putBuildingsFirst(scene), floor(budget * PROP_SHARE))
+    if highDetail then
+        local propFaces = putBuildingsFirst(scene)
+        if not dragging then
+            propReserve = min(propFaces, floor(budget * PROP_SHARE))
+        end
     end
     local nearSpan = highDetail and 4.0 or NEAR_MODEL_SPAN
     if not dragging and camera.span <= nearSpan then
@@ -436,7 +443,8 @@ function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dr
         if model and #model.faces / 3 <= limit - count then
             local footprint = baseInfo.kind == "wmo"
                 and (baseInfo.radius * candidate.scale <= 90) and putFootprint
-            count = placeModel(scene.points, candidate, model, camera, project, putFace, budget, count, footprint)
+            local heightOffset = adjustHeight and adjustHeight(candidate.x, candidate.y, candidate.height) or 0
+            count = placeModel(scene.points, candidate, model, camera, project, putFace, budget, count, footprint, heightOffset)
         end
     end
     return count

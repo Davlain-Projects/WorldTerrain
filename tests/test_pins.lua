@@ -329,4 +329,371 @@ C_Map.GetMapChildrenInfo = function() error("terrain-only regions do not have a 
 layer:SetRegion({ key = "UnusedTerrain", continentID = 42 }, nil)
 layer:Update(0.2)
 assert(#layer.pins == 0 and layer.visibleCount == 0, "terrain-only regions remain usable")
+
+-- TDD: Contrasted medallion backing for services/POIs, label backdrop, and city-zoom (span < 2.2) key-service label priority
+do
+    local prevChildren = C_Map.GetMapChildrenInfo
+    C_Map.GetMapChildrenInfo = function() return {} end
+    local cityNs = {}
+    assert(loadfile("WorldTerrain/Pins.lua"))("WorldTerrain", cityNs)
+    local citySpan = 1.6
+    local cityViewer = newFrame()
+    function cityViewer:GetAnnotationLayer() return cityViewer end
+    function cityViewer:GetVisibleTerrainBounds() return 0, 0, 1, 1 end
+    function cityViewer:GetSize() return 900, 600 end
+    function cityViewer:GetViewSpan() return citySpan end
+    function cityViewer:ProjectMapPoint(x, y) return x * 900, y * 600 end
+    function cityViewer:FocusMapPoint() return true end
+
+    cityNs.RegisterPinProvider("CityFixture", function(_, emit)
+        -- 10 high-priority quest pins that would normally exhaust all 8 label slots
+        for i = 1, 10 do
+            emit({
+                kind = "end", questID = 500 + i, grid = true,
+                x = 0.08 + ((i - 1) % 2) * 0.42, y = 0.12 + math.floor((i - 1) / 2) * 0.16,
+                label = "Quest " .. i, priority = 30,
+            })
+        end
+        -- Key city services with custom textures (like Questie & WorldPOIs)
+        emit({
+            kind = "service", serviceType = "Auctioneer", grid = true, x = 0.30, y = 0.20,
+            label = "Auctioneer Jaxon", description = "Casa de subastas",
+            texture = [[Interface\Minimap\Tracking\Auctioneer]], priority = 18,
+        })
+        emit({
+            kind = "service", serviceType = "Banker", grid = true, x = 0.30, y = 0.36,
+            label = "Olivia Burnside", description = "Banco",
+            texture = [[Interface\Minimap\Tracking\Banker]], priority = 16,
+        })
+        emit({
+            kind = "service", serviceType = "Innkeeper", grid = true, x = 0.30, y = 0.52,
+            label = "Innkeeper Allison", description = "Posada",
+            texture = [[Interface\Minimap\Tracking\Innkeeper]], priority = 15,
+        })
+        emit({
+            kind = "flight", grid = true, x = 0.30, y = 0.68,
+            label = "Stormwind Flight", description = "Maestro de vuelo",
+            texture = [[Interface\AddOns\WorldTerrain\Media\pin_flight_alliance.tga]], priority = 6,
+        })
+        -- A world POI dungeon pin
+        emit({
+            kind = "dungeon", grid = true, x = 0.78, y = 0.80,
+            label = "Stockade", priority = 12,
+        })
+        -- Overlapping pin right next to Auctioneer's label to verify no label overlap
+        emit({
+            kind = "service", serviceType = "Repair", grid = true, x = 0.35, y = 0.20,
+            label = "Blocked Repair", description = "Reparación",
+            texture = [[Interface\Minimap\Tracking\Repair]], priority = 11,
+        })
+    end)
+
+    local cityLayer = cityNs.CreatePinLayer(cityViewer, function() return 0.5, 0.5 end, {
+        pinKinds = { service = "Servicio de ciudad", flight = "Maestro de vuelo", dungeon = "Mazmorra", ["end"] = "Entrega" },
+        pinNearby = "Cerca", pinMore = "+%d", pinWatched = "Seguida",
+    })
+    cityLayer:SetRegion({ key = "Azeroth", continentID = 0, uiMapID = 1415, zones = {} }, 1415)
+    cityLayer:Update(0.3)
+
+    local byLabel = {}
+    for _, frame in ipairs(cityLayer.frames) do
+        if frame.shown and frame.pin then
+            byLabel[frame.pin.label] = frame
+        end
+    end
+
+    -- 1. Contrasted medallion backing must stay visible on service and world POI pins even with custom textures
+    assert(byLabel["Olivia Burnside"] and byLabel["Olivia Burnside"].backing.shown,
+        "service pins with custom texture must keep contrasted medallion backing")
+    assert(byLabel["Stormwind Flight"] and byLabel["Stormwind Flight"].backing.shown,
+        "flight POI pins with custom texture must keep contrasted medallion backing")
+    assert(byLabel["Stockade"] and byLabel["Stockade"].backing.shown,
+        "dungeon POI pins must keep contrasted medallion backing")
+
+    -- 2. Label backdrop (labelBg) must exist and match label visibility
+    assert(byLabel["Olivia Burnside"].labelBg, "pin frame must create a semitransparent labelBg backdrop")
+    assert(byLabel["Olivia Burnside"].pin.serviceType == "Banker", "Pins.lua must preserve pin.serviceType")
+
+    -- 3. At city zoom (span < 2.2), key services (Banker, Innkeeper, Flight) must get labels even with 10 high-priority quests
+    assert(byLabel["Olivia Burnside"].label.shown and byLabel["Olivia Burnside"].labelBg.shown,
+        "Banker must receive a visible label and labelBg at city zoom despite many quests")
+    assert(byLabel["Innkeeper Allison"].label.shown and byLabel["Innkeeper Allison"].labelBg.shown,
+        "Innkeeper must receive a visible label at city zoom")
+    assert(byLabel["Stormwind Flight"].label.shown and byLabel["Stormwind Flight"].labelBg.shown,
+        "Flight master must receive a visible label at city zoom")
+
+    -- 4. Auctioneer has another pin at x=0.35 (45px to the right, inside its label width), so its label must NOT overlap that pin
+    assert(not byLabel["Auctioneer Jaxon"].label.shown and not byLabel["Auctioneer Jaxon"].labelBg.shown,
+        "a key service label must still respect pin collision and hide both label and labelBg")
+    C_Map.GetMapChildrenInfo = prevChildren
+end
+
+-- TDD: WorldTerrainSearch in Map.lua (search across zones, 59 cityViews, zoneData POIs, active services; ES/EN accent-insensitive; narrow layout & combat safety)
+do
+    local saved = {
+        CreateFrame = CreateFrame,
+        GetLocale = GetLocale,
+        WorldMapFrame = WorldMapFrame,
+        MenuUtil = MenuUtil,
+        hooksecurefunc = hooksecurefunc,
+        CreateVector2D = CreateVector2D,
+        WorldTerrainSettings = WorldTerrainSettings,
+        WorldTerrainSearch = WorldTerrainSearch,
+        WorldTerrainSearchResults = WorldTerrainSearchResults,
+        WorldTerrainSearchClear = WorldTerrainSearchClear,
+        WorldTerrainOverlay = WorldTerrainOverlay,
+        WorldTerrainToggle = WorldTerrainToggle,
+        C_Map = C_Map,
+        GameFontNormal = GameFontNormal,
+        GameFontHighlight = GameFontHighlight,
+        GameFontDisable = GameFontDisable,
+        GameFontHighlightSmall = GameFontHighlightSmall,
+        GameFontNormalLarge = GameFontNormalLarge,
+        GameFontNormalSmall = GameFontNormalSmall,
+    }
+
+    local mapMethods = {}
+    mapMethods.__index = mapMethods
+    local function newWidget(kind, name, parent)
+        local w = setmetatable({
+            kind = kind or "Frame", name = name, parent = parent,
+            scripts = {}, hooks = {}, events = {}, shown = true,
+            width = 920, height = 600, level = 10, text = "",
+            points = {}, autoFocus = true, focused = false, enabled = true,
+        }, mapMethods)
+        if name then _G[name] = w end
+        return w
+    end
+    function mapMethods:GetParent() return self.parent end
+    function mapMethods:CreateTexture(name) return newWidget("Texture", name, self) end
+    function mapMethods:CreateFontString(name) return newWidget("FontString", name, self) end
+    function mapMethods:SetAllPoints() end
+    function mapMethods:SetSize(w, h) self.width, self.height = w, h end
+    function mapMethods:SetWidth(w) self.width = w end
+    function mapMethods:SetHeight(h) self.height = h end
+    function mapMethods:GetSize() return self.width, self.height end
+    function mapMethods:GetWidth() return self.width end
+    function mapMethods:GetHeight() return self.height end
+    function mapMethods:SetPoint(...) self.points[#self.points + 1] = { ... } end
+    function mapMethods:ClearAllPoints() self.points = {} end
+    function mapMethods:SetFrameStrata(s) self.strata = s end
+    function mapMethods:SetFrameLevel(l) self.level = l end
+    function mapMethods:GetFrameLevel() return self.level end
+    function mapMethods:EnableMouse(v) self.mouse = v end
+    function mapMethods:SetMouseMotionEnabled() end
+    function mapMethods:SetMouseClickEnabled() end
+    function mapMethods:SetPassThroughButtons() end
+    function mapMethods:SetMotionScriptsWhileDisabled() end
+    function mapMethods:RegisterForClicks() end
+    function mapMethods:SetFontString(fs) self.fs = fs end
+    function mapMethods:GetFontString() return self.fs end
+    function mapMethods:SetNormalFontObject() end
+    function mapMethods:SetHighlightFontObject() end
+    function mapMethods:SetDisabledFontObject() end
+    function mapMethods:SetFontObject() end
+    function mapMethods:SetNormalTexture(t) self.normalTex = newWidget("Texture", nil, self); self.normalTex.texture = t end
+    function mapMethods:GetNormalTexture() return self.normalTex end
+    function mapMethods:SetPushedTexture(t) self.pushedTex = newWidget("Texture", nil, self); self.pushedTex.texture = t end
+    function mapMethods:GetPushedTexture() return self.pushedTex end
+    function mapMethods:SetDisabledTexture(t) self.disabledTex = newWidget("Texture", nil, self); self.disabledTex.texture = t end
+    function mapMethods:GetDisabledTexture() return self.disabledTex end
+    function mapMethods:SetHighlightTexture() end
+    function mapMethods:SetTexture(t) self.texture = t; return true end
+    function mapMethods:SetTexCoord() end
+    function mapMethods:SetAtlas(a) self.atlas = a end
+    function mapMethods:SetColorTexture(r, g, b, a) self.color = { r, g, b, a } end
+    function mapMethods:SetVertexColor(r, g, b, a) self.vertexColor = { r, g, b, a } end
+    function mapMethods:SetTextColor(r, g, b, a) self.textColor = { r, g, b, a } end
+    function mapMethods:SetShadowColor() end
+    function mapMethods:SetShadowOffset() end
+    function mapMethods:SetJustifyH(j) self.justify = j end
+    function mapMethods:SetWordWrap(v) self.wrap = v end
+    function mapMethods:SetAlpha(a) self.alpha = a end
+    function mapMethods:SetEnabled(v) self.enabled = v end
+    function mapMethods:SetAutoFocus(v) self.autoFocus = v end
+    function mapMethods:SetTextInsets(...) self.insets = { ... } end
+    function mapMethods:SetMaxLetters(n) self.maxLetters = n end
+    function mapMethods:ClearFocus() self.focused = false end
+    function mapMethods:SetFocus() self.focused = true end
+    function mapMethods:SetText(v)
+        self.text = v or ""
+        if self.kind == "EditBox" and self.scripts.OnTextChanged then
+            self.scripts.OnTextChanged(self, true)
+        end
+    end
+    function mapMethods:GetText() return self.text end
+    function mapMethods:GetStringWidth() return #tostring(self.text or "") * 6 end
+    function mapMethods:Show() self.shown = true end
+    function mapMethods:Hide() self.shown = false end
+    function mapMethods:SetShown(v) self.shown = not not v end
+    function mapMethods:IsShown() return self.shown end
+    function mapMethods:IsVisible() return self.shown end
+    function mapMethods:SetScript(e, fn) self.scripts[e] = fn end
+    function mapMethods:GetScript(e) return self.scripts[e] end
+    function mapMethods:HookScript(e, fn) self.hooks[e] = fn end
+    function mapMethods:RegisterEvent(e) self.events[e] = true end
+    function mapMethods:UnregisterEvent(e) self.events[e] = nil end
+    function mapMethods:UnregisterAllEvents() self.events = {} end
+
+    CreateFrame = function(kind, name, parent) return newWidget(kind, name, parent) end
+    GetLocale = function() return "esES" end
+    hooksecurefunc = function() end
+    MenuUtil = { CreateContextMenu = function() end }
+    CreateVector2D = function(x, y) return { GetXY = function() return x, y end } end
+    GameFontNormal, GameFontHighlight, GameFontDisable = {}, {}, {}
+    GameFontHighlightSmall, GameFontNormalLarge, GameFontNormalSmall = {}, {}, {}
+    WorldTerrainSettings = {}
+    C_Map = {
+        GetMapInfo = function(id)
+            local names = {
+                [1414] = { mapID = 1414, name = "Kalimdor", mapType = 2 },
+                [1415] = { mapID = 1415, name = "Reinos del Este", mapType = 2 },
+                [1429] = { mapID = 1429, name = "Bosque de Elwynn", mapType = 3 },
+                [1453] = { mapID = 1453, name = "Ciudad de Ventormenta", mapType = 3 },
+                [1454] = { mapID = 1454, name = "Orgrimmar", mapType = 3 },
+                [1411] = { mapID = 1411, name = "Durotar", mapType = 3 },
+            }
+            return names[id]
+        end,
+    }
+
+    local mockMap = newWidget("Frame", "WorldMapFrame", nil)
+    mockMap.ScrollContainer = newWidget("Frame", nil, mockMap)
+    mockMap.BorderFrame = newWidget("Frame", nil, mockMap)
+    mockMap.mapID = 1415
+    function mockMap:GetMapID() return self.mapID end
+    function mockMap:OnMapChanged() end
+
+    local terrainCalls, focusCalls = {}, {}
+    local activePins = {
+        { kind = "service", serviceType = "Auctioneer", label = "Subastador Wabang", description = "Casa de subastas", x = 0.62, y = 0.38 },
+        { kind = "service", serviceType = "Banker", label = "Koma", description = "Banco", x = 0.61, y = 0.39 },
+        { kind = "service", serviceType = "Innkeeper", label = "Gryshka", description = "Posada", x = 0.60, y = 0.40 },
+        { kind = "service", serviceType = "Repair", label = "Sana", description = "Reparación", x = 0.59, y = 0.41 },
+        { kind = "service", serviceType = "Mailbox", label = "Buzón de correo", description = "Buzón de correo", x = 0.58, y = 0.42 },
+        { kind = "service", serviceType = "Class Trainer", label = "Sorek", description = "Instructor de clase", x = 0.57, y = 0.43 },
+    }
+    local mapNs = {
+        terrain = {
+            Azeroth = {
+                uiMapID = 1415, continentID = 0, title = "Eastern Kingdoms", titleES = "Reinos del Este",
+                tiles = { [1] = true },
+                zones = { { 1429, 0.50, 0.77 }, { 1453, 0.47, 0.75 } },
+            },
+            Kalimdor = {
+                uiMapID = 1414, continentID = 1, title = "Kalimdor",
+                tiles = { [1] = true },
+                zones = { { 1411, 0.63, 0.50 }, { 1454, 0.62, 0.44 } },
+            },
+        },
+        cityViews = {
+            { name = "theramore", region = "Kalimdor", x = 40.4375, y = 39.125, width = 780, radius = 325 },
+            { name = "booty_bay", region = "Azeroth", x = 31.175, y = 58.94375, width = 660, radius = 270 },
+        },
+        CreateViewer = function(parent)
+            local v = newWidget("Frame", nil, parent)
+            v.overlayLevel = 210
+            local hud = newWidget("Frame", nil, v)
+            function v:GetAnnotationLayer() return hud end
+            function v:SetTerrain(key, x, y, span) terrainCalls[#terrainCalls + 1] = { key, x, y, span } end
+            function v:FocusMapPoint(x, y, span) focusCalls[#focusCalls + 1] = { x, y, span }; return true end
+            function v:SetMarker() end
+            function v:GetViewSpan() return 10 end
+            function v:GetViewCenter() return 0.5, 0.5 end
+            function v:SetViewMode() end
+            function v:GetViewMode() return "3d" end
+            function v:ResetView() end
+            function v:Zoom() end
+            function v:ProjectMapPoint(x, y) return x * 500, y * 500 end
+            return v
+        end,
+        CreatePinLayer = function()
+            return {
+                pins = activePins, unknown = {}, visibleCount = #activePins,
+                SetRegion = function() end, Draw = function() end, Update = function() end,
+                Clear = function() end, Intersects = function() return false end,
+            }
+        end,
+        IsPinLayerEnabled = function() return true end,
+        TogglePinLayer = function() end,
+        InvalidatePins = function() end,
+    }
+    assert(loadfile("WorldTerrain/ZoneData.lua"))("WorldTerrain", mapNs)
+    assert(loadfile("WorldTerrain/WorldPOIs.lua"))("WorldTerrain", mapNs)
+    assert(loadfile("WorldTerrain/Map.lua"))("WorldTerrain", mapNs)
+
+    local search = assert(WorldTerrainSearch, "Map.lua must create WorldTerrainSearch EditBox")
+    local results = assert(WorldTerrainSearchResults, "Map.lua must create WorldTerrainSearchResults dropdown")
+    local clearBtn = assert(WorldTerrainSearchClear, "Map.lua must create WorldTerrainSearchClear button")
+    assert(search.autoFocus == false, "WorldTerrainSearch must disable AutoFocus so M/WASD are never stolen")
+    assert(results:GetFrameLevel() > 210, "WorldTerrainSearchResults must render above viewer.overlayLevel")
+
+    -- Open WorldTerrain overlay on Azeroth
+    WorldTerrainToggle.scripts.OnClick(WorldTerrainToggle)
+    assert(WorldTerrainOverlay:IsShown(), "overlay should open on toggle")
+
+    -- 1. Accent/case-insensitive cityView search across continents ("bahia" -> Booty Bay on Azeroth; "theramore" -> Kalimdor)
+    search:SetText("theramore")
+    assert(results:IsShown(), "typing a matching query must open results dropdown")
+    assert(clearBtn:IsShown(), "clear button must appear when query is non-empty")
+    terrainCalls, focusCalls = {}, {}
+    search.scripts.OnEnterPressed(search)
+    assert(#terrainCalls == 1 and terrainCalls[1][1] == "Kalimdor",
+        "pressing Enter on a cross-continent cityView must switch region to Kalimdor")
+    assert(math.abs(terrainCalls[1][2] - 40.4375 / 64) < 0.001 and math.abs(terrainCalls[1][3] - 39.125 / 64) < 0.001,
+        "cityView selection must convert tile coords to normalized 0..1 grid coords")
+    assert(not results:IsShown(), "selecting a result must hide the dropdown")
+
+    -- 1b. Clicking a dropdown row directly also navigates across continents
+    search:SetText("bahia")
+    assert(results:IsShown(), "accent-insensitive 'bahia' must match Bahía del Botín / Booty Bay")
+    terrainCalls, focusCalls = {}, {}
+    WorldTerrainSearchRow1.scripts.OnClick(WorldTerrainSearchRow1)
+    assert(#terrainCalls == 1 and terrainCalls[1][1] == "Azeroth",
+        "clicking a cross-continent result row must switch region to Azeroth")
+    assert(not results:IsShown(), "clicking a result row must hide the dropdown")
+
+    -- 2. Same-region search for Spanish service roles ("subasta", "banco", "posada", "repar", "correo", "instructor")
+    for _, roleQuery in ipairs({ "subasta", "banco", "posada", "repar", "correo", "instructor", "auction", "bank", "inn", "repair", "mail", "trainer" }) do
+        focusCalls = {}
+        search:SetText(roleQuery)
+        assert(results:IsShown(), "service query '" .. roleQuery .. "' must find active service pin")
+        search.scripts.OnEnterPressed(search)
+        assert(#focusCalls == 1 and focusCalls[1][3] <= 0.6,
+            "selecting active service for '" .. roleQuery .. "' must focus viewer closely")
+    end
+
+    -- 3. Accent-insensitive search for dungeons, flights, transports, caves
+    search:SetText("bahia")
+    assert(results:IsShown(), "accent-insensitive 'bahia' must match Bahía del Botín / Booty Bay")
+    search:SetText("Deadmines")
+    assert(results:IsShown(), "dungeon search must match Deadmines from zoneData")
+    search:SetText("Fargodeep")
+    assert(results:IsShown(), "cave search must match Fargodeep Mine from zoneData")
+    search:SetText("Menethil")
+    assert(results:IsShown(), "flight/transport search must match Menethil from zoneData")
+
+    -- 4. Escape closes results and clears focus; clear button clears text
+    search:SetText("orgrimmar")
+    assert(results:IsShown())
+    search.scripts.OnEscapePressed(search)
+    assert(not results:IsShown() and not search.focused, "Escape must close search dropdown and clear focus")
+    clearBtn.scripts.OnClick(clearBtn)
+    assert(search:GetText() == "" and not clearBtn:IsShown(), "clear button must empty query and hide itself")
+
+    -- 5. Narrow layout (< 720px) moves search cleanly without overflowing/overlapping
+    WorldTerrainOverlay.scripts.OnSizeChanged(WorldTerrainOverlay, 640)
+    assert(search:GetWidth() >= 96 and search:GetWidth() <= 380, "narrow toolbar must size search box cleanly")
+
+    -- 6. Combat lockdown safety: searching and selecting during combat must not error
+    combat = true
+    search:SetText("Orgrimmar")
+    assert(results:IsShown())
+    search.scripts.OnEnterPressed(search)
+    combat = false
+
+    -- Restore globals
+    for k, v in pairs(saved) do _G[k] = v end
+end
+
 print("WorldTerrain pin integration checks passed")

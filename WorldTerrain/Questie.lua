@@ -239,11 +239,78 @@ local SERVICE_ICONS = {
     ["Class Trainer"] = [[Interface\Minimap\Tracking\Class]],
     ["Portal Trainer"] = [[Interface\Minimap\Tracking\Class]],
     ["Stable Master"] = [[Interface\Minimap\Tracking\StableMaster]],
+    ["Weapon Master"] = [[Interface\Minimap\Tracking\Class]],
+    ["Profession Trainer"] = [[Interface\Minimap\Tracking\Profession]],
     Mailbox = [[Interface\Minimap\Tracking\Mailbox]],
     Transmogrifier = [[Interface\Minimap\Tracking\Transmogrifier]],
     Barber = [[Interface\Minimap\Tracking\Barbershop]],
 }
-local SERVICE_TYPES = { "Banker", "Auctioneer", "Innkeeper", "Repair", "Transmogrifier", "Barber" }
+local SERVICE_TYPES = {
+    "Auctioneer", "Banker", "Innkeeper", "Mailbox", "Repair",
+    "Transmogrifier", "Barber", "Weapon Master", "Profession Trainer",
+}
+local SERVICE_CAPS = {
+    Auctioneer = 6,
+    Banker = 6,
+    Innkeeper = 6,
+    Mailbox = 8,
+    Repair = 6,
+    ["Class Trainer"] = 6,
+    ["Portal Trainer"] = 4,
+    ["Stable Master"] = 4,
+    ["Weapon Master"] = 4,
+    ["Profession Trainer"] = 8,
+    Transmogrifier = 4,
+    Barber = 4,
+}
+local SERVICE_PRIORITY = {
+    Auctioneer = 18,
+    Banker = 16,
+    Innkeeper = 15,
+    Mailbox = 14,
+    Repair = 11,
+    ["Class Trainer"] = 10,
+    ["Portal Trainer"] = 10,
+    ["Stable Master"] = 9,
+    Transmogrifier = 9,
+    ["Weapon Master"] = 8,
+    ["Profession Trainer"] = 8,
+    Barber = 8,
+}
+local SERVICE_LABELS_ES = {
+    Banker = "Banco",
+    Auctioneer = "Casa de subastas",
+    Innkeeper = "Posada",
+    Repair = "Reparación",
+    Mailbox = "Buzón de correo",
+    ["Class Trainer"] = "Instructor de clase",
+    ["Portal Trainer"] = "Instructor de portales",
+    ["Stable Master"] = "Maestro de establos",
+    ["Weapon Master"] = "Maestro de armas",
+    ["Profession Trainer"] = "Instructor de profesión",
+    Transmogrifier = "Transfiguración",
+    Barber = "Peluquería",
+}
+local SERVICE_LABELS_EN = {
+    Banker = "Banker",
+    Auctioneer = "Auctioneer",
+    Innkeeper = "Innkeeper",
+    Repair = "Repair",
+    Mailbox = "Mailbox",
+    ["Class Trainer"] = "Class Trainer",
+    ["Portal Trainer"] = "Portal Trainer",
+    ["Stable Master"] = "Stable Master",
+    ["Weapon Master"] = "Weapon Master",
+    ["Profession Trainer"] = "Profession Trainer",
+    Transmogrifier = "Transmogrifier",
+    Barber = "Barber",
+}
+
+local function serviceRoleLabel(serviceType)
+    local language = GetLocale and GetLocale()
+    local labels = (language == "esES" or language == "esMX") and SERVICE_LABELS_ES or SERVICE_LABELS_EN
+    return labels[serviceType] or serviceType
+end
 
 local serviceIndex = {
     state = "idle", -- "idle" | "building" | "ready"
@@ -259,38 +326,67 @@ local function queryNPCField(db, getNPC, npcID, field)
     return type(npc) == "table" and npc[field] or nil
 end
 
+local function queryObjectField(db, objectID, field)
+    if db and type(db.QueryObjectSingle) == "function" then
+        local ok, val = pcall(db.QueryObjectSingle, objectID, field)
+        if ok and val ~= nil then return val end
+    end
+    if db and type(db.GetObject) == "function" then
+        local ok, obj = pcall(db.GetObject, db, objectID)
+        if ok and type(obj) == "table" then return obj[field] end
+    end
+    return nil
+end
+
 local function startServiceIndex(getNPC)
     if serviceIndex.state ~= "idle" then return end
     local townsfolk = importModule("Townsfolk")
     local zoneDB = importModule("ZoneDB")
     local db = importModule("QuestieDB")
-    if not townsfolk or type(townsfolk.townsfolk) ~= "table"
+    if type(townsfolk) ~= "table"
         or not zoneDB or type(zoneDB.GetUiMapIdByAreaId) ~= "function" then
         return
     end
     local isFriendly = db and type(db.IsFriendlyToPlayer) == "function" and db.IsFriendlyToPlayer or nil
     local queue = {}
-    local seenIDs = {}
-    local function enqueueList(serviceType, idList, maxPerMap)
+    local seenNPCs = {}
+    local seenObjects = {}
+    local function enqueueList(serviceType, idList, maxPerMap, isObject)
         if type(idList) ~= "table" then return end
-        for _, npcID in ipairs(idList) do
-            if positiveID(npcID) and not seenIDs[npcID] then
-                seenIDs[npcID] = true
-                queue[#queue + 1] = { id = npcID, kind = serviceType, cap = maxPerMap }
+        local seen = isObject and seenObjects or seenNPCs
+        local cap = maxPerMap or SERVICE_CAPS[serviceType] or 8
+        for _, entityID in ipairs(idList) do
+            if positiveID(entityID) and not seen[entityID] then
+                seen[entityID] = true
+                queue[#queue + 1] = { id = entityID, kind = serviceType, cap = cap, isObject = isObject == true }
             end
         end
     end
 
-    for _, serviceType in ipairs(SERVICE_TYPES) do
-        enqueueList(serviceType, townsfolk.townsfolk[serviceType], serviceType == "Repair" and 8 or 12)
+    if type(townsfolk.townsfolk) == "table" then
+        for _, serviceType in ipairs(SERVICE_TYPES) do
+            enqueueList(serviceType, townsfolk.townsfolk[serviceType], SERVICE_CAPS[serviceType], serviceType == "Mailbox")
+        end
+    end
+    if type(townsfolk.factionSpecificTownsfolk) == "table" then
+        local faction = type(UnitFactionGroup) == "function" and UnitFactionGroup("player") or nil
+        local factionMap = faction and townsfolk.factionSpecificTownsfolk[faction]
+        if type(factionMap) == "table" then
+            enqueueList("Mailbox", factionMap["Mailbox"], SERVICE_CAPS.Mailbox, true)
+        end
     end
     if type(UnitClass) == "function" and type(townsfolk.classSpecificTownsfolk) == "table" then
         local _, classToken = UnitClass("player")
         local classMap = classToken and townsfolk.classSpecificTownsfolk[classToken]
         if type(classMap) == "table" then
             for _, serviceType in ipairs({ "Class Trainer", "Portal Trainer", "Stable Master" }) do
-                enqueueList(serviceType, classMap[serviceType], 8)
+                enqueueList(serviceType, classMap[serviceType], SERVICE_CAPS[serviceType], false)
             end
+        end
+    end
+    if type(townsfolk.professionTrainers) == "table" then
+        for _, idList in pairs(townsfolk.professionTrainers) do
+            enqueueList("Profession Trainer", idList, SERVICE_CAPS["Profession Trainer"], false)
         end
     end
 
@@ -309,42 +405,75 @@ local function startServiceIndex(getNPC)
         local limit = math.min(#queue, cursor + SERVICE_CHUNK_SIZE - 1)
         for idx = cursor, limit do
             local item = queue[idx]
-            local npcID, serviceType = item.id, item.kind
-            local friendly = queryNPCField(db, getNPC, npcID, "friendlyToFaction")
-            if not isFriendly or not friendly or isFriendly(friendly) then
-                local spawns = queryNPCField(db, getNPC, npcID, "spawns")
+            local entityID, serviceType, isObject = item.id, item.kind, item.isObject
+            local spawns
+            local resolvedAsObject = false
+            local allowedEntity = true
+            if isObject then
+                spawns = queryObjectField(db, entityID, "spawns")
                 if type(spawns) == "table" then
-                    local name, subName
-                    for areaID, coords in pairs(spawns) do
-                        local ok, uiMapID = pcall(zoneDB.GetUiMapIdByAreaId, zoneDB, areaID)
-                        if ok and uiMapID and type(coords) == "table" then
-                            local pt = coords[1]
-                            if type(pt) == "table" and percent(pt[1]) and percent(pt[2]) then
-                                local typeKey = uiMapID .. ":" .. serviceType
-                                local count = countsByMapType[typeKey] or 0
-                                local cellKey = typeKey .. ":" .. math.floor(pt[1] * 0.5) .. ":" .. math.floor(pt[2] * 0.5)
-                                if count < item.cap and not cellsByMapType[cellKey] then
-                                    cellsByMapType[cellKey] = true
-                                    countsByMapType[typeKey] = count + 1
-                                    if name == nil then
-                                        name = queryNPCField(db, getNPC, npcID, "name") or serviceType
-                                        subName = queryNPCField(db, getNPC, npcID, "subName") or ""
+                    resolvedAsObject = true
+                else
+                    -- Fallback if a table provided NPC IDs under Mailbox
+                    local friendly = queryNPCField(db, getNPC, entityID, "friendlyToFaction")
+                    allowedEntity = not isFriendly or not friendly or isFriendly(friendly)
+                    if allowedEntity then
+                        spawns = queryNPCField(db, getNPC, entityID, "spawns")
+                    end
+                end
+            else
+                local friendly = queryNPCField(db, getNPC, entityID, "friendlyToFaction")
+                allowedEntity = not isFriendly or not friendly or isFriendly(friendly)
+                if allowedEntity then
+                    spawns = queryNPCField(db, getNPC, entityID, "spawns")
+                end
+            end
+            if allowedEntity and type(spawns) == "table" then
+                local name, subName
+                local roleLabel = serviceRoleLabel(serviceType)
+                for areaID, coords in pairs(spawns) do
+                    local ok, uiMapID = pcall(zoneDB.GetUiMapIdByAreaId, zoneDB, areaID)
+                    if ok and uiMapID and type(coords) == "table" then
+                        local pt = coords[1]
+                        if type(pt) == "table" and percent(pt[1]) and percent(pt[2]) then
+                            local typeKey = uiMapID .. ":" .. serviceType
+                            local count = countsByMapType[typeKey] or 0
+                            local cellKey = typeKey .. ":" .. math.floor(pt[1] * 0.5) .. ":" .. math.floor(pt[2] * 0.5)
+                            if count < item.cap and not cellsByMapType[cellKey] then
+                                cellsByMapType[cellKey] = true
+                                countsByMapType[typeKey] = count + 1
+                                if name == nil then
+                                    if resolvedAsObject then
+                                        name = queryObjectField(db, entityID, "name") or roleLabel
+                                        subName = ""
+                                    else
+                                        name = queryNPCField(db, getNPC, entityID, "name") or roleLabel
+                                        subName = queryNPCField(db, getNPC, entityID, "subName") or ""
                                     end
-                                    local desc = (type(subName) == "string" and subName ~= "")
-                                        and ("<" .. subName .. ">") or serviceType
-                                    local list = byMap[uiMapID]
-                                    if not list then
-                                        list = {}
-                                        byMap[uiMapID] = list
+                                    if serviceType == "Mailbox" and (name == "" or name == "Mailbox") then
+                                        name = roleLabel
                                     end
-                                    list[#list + 1] = {
-                                        mapID = uiMapID, x = pt[1] / 100, y = pt[2] / 100,
-                                        kind = "service", npcID = npcID, modelNPC = true,
-                                        label = name, description = desc,
-                                        source = "Questie", texture = SERVICE_ICONS[serviceType],
-                                        maxSpan = SERVICE_SPAN, priority = 8,
-                                    }
                                 end
+                                local desc
+                                if type(subName) == "string" and subName ~= "" and subName:lower() ~= roleLabel:lower() then
+                                    desc = roleLabel .. " · <" .. subName .. ">"
+                                else
+                                    desc = roleLabel
+                                end
+                                local list = byMap[uiMapID]
+                                if not list then
+                                    list = {}
+                                    byMap[uiMapID] = list
+                                end
+                                list[#list + 1] = {
+                                    mapID = uiMapID, x = pt[1] / 100, y = pt[2] / 100,
+                                    kind = "service", serviceType = serviceType,
+                                    npcID = not isObject and entityID or nil,
+                                    modelNPC = not isObject,
+                                    label = name, description = desc,
+                                    source = "Questie", texture = SERVICE_ICONS[serviceType],
+                                    maxSpan = SERVICE_SPAN, priority = SERVICE_PRIORITY[serviceType] or 8,
+                                }
                             end
                         end
                     end
@@ -388,7 +517,7 @@ local function emitTownsfolkServices(context, allowed, emit, getNPC)
             for _, svc in ipairs(list) do
                 emit(svc)
                 emitted = emitted + 1
-                if emitted >= 60 then return end
+                if emitted >= 80 then return end
             end
         end
     end
