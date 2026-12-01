@@ -23,4 +23,14 @@ assert(first == 44 and second == 31 and math.abs(blend - 14 / 30) < 0.0001)
 assert(sample(14, 2, 0.3, 0.7) == nil)
 assert(ns.SampleTerrainDetail("Fixture", 1, -0.02, 0.2) == nil)
 assert(ns.SampleTerrainDetail("Fixture", 4, 0.2, 0.2) == nil)
+local visited = {}
+ns.VisitTerrainDetailFiles("Fixture", 1, 3 / 16, 7 / 16, 3.99 / 16, 7.99 / 16, function(id)
+    visited[id] = true
+end)
+assert(visited[44] and visited[31] and not visited[19], "prepare only the requested ground chunks")
+local visits = 0
+assert(ns.VisitTerrainDetailFiles("Fixture", 1, 0, 0, 1, 1, function()
+    visits = visits + 1
+    return false
+end) == false and visits == 1, "respect the texture work limit")
 print("Native material sampler checks passed")

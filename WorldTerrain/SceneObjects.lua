@@ -8,6 +8,8 @@ local PROP_SPAN = 3
 local NEAR_MODEL_SPAN = 2
 local NEAR_MODEL_OFFSET = 4294967296
 local MAX_NEAR_OBJECTS = 4
+local ORBIT_RECORD_LIMIT = 2048
+local ORBIT_TILE_LIMIT = 128
 -- Buildings that cover more ground for each face show more of a city.
 -- Yards of radius, divided by the square root of the face count.
 local BASE_VALUE = 4
@@ -24,7 +26,7 @@ local GIANT_CROWNS = {
 local TO_RADIANS = math.pi / 18000
 local min, max, floor, abs = math.min, math.max, math.floor, math.abs
 local cos, sin, sqrt = math.cos, math.sin, math.sqrt
-local byte = string.byte
+local byte, sub = string.byte, string.sub
 
 local function signed16(value)
     return value < 32768 and value or value - 65536
@@ -62,7 +64,35 @@ local function keepCandidate(scene, limit, score, id, bytes, offset, x, y, heigh
     candidates[index] = candidate
 end
 
-local function scanPlacements(scene, camera, left, top, right, bottom, tiles, limit, project, highDetail)
+local function getOrbitCache(scene, camera, tiles, highDetail, minimumPitch)
+    local cache = scene.orbitPlacements
+    if not cache or cache.tiles ~= tiles or cache.models ~= ns.objectModels or cache.highDetail ~= highDetail
+        or cache.buildingsFirst ~= ns.objectBuildingsFirst or cache.minimumPitch ~= minimumPitch
+        or cache.x ~= camera.x or cache.y ~= camera.y or cache.height ~= camera.height
+        or cache.halfWidth ~= camera.halfWidth or cache.halfHeight ~= camera.halfHeight
+        or cache.scale ~= camera.scale then
+        cache = {
+            tiles = tiles, models = ns.objectModels, highDetail = highDetail, buildingsFirst = ns.objectBuildingsFirst,
+            x = camera.x, y = camera.y, height = camera.height, scale = camera.scale,
+            halfWidth = camera.halfWidth, halfHeight = camera.halfHeight, minimumPitch = minimumPitch,
+            sinPitch = sin(minimumPitch), cosPitch = cos(minimumPitch), lists = {}, tilesCached = 0, count = 0,
+        }
+        scene.orbitPlacements = cache
+    end
+    return cache
+end
+
+local function insideOrbit(cache, x, y, height, radius)
+    -- Yaw preserves horizontal distance. Include the placement's radius and
+    -- bound the forward reach at the lowest possible pitch in either direction.
+    local dx, dy = x - cache.x, y - cache.y
+    local right = (cache.halfWidth + radius) / cache.scale
+    local forward = ((cache.halfHeight + radius) / cache.scale
+        + abs(height - cache.height) / TILE_YARDS * cache.cosPitch) / cache.sinPitch
+    return dx * dx + dy * dy <= right * right + forward * forward + 1e-8
+end
+
+local function scanPlacements(scene, camera, left, top, right, bottom, tiles, limit, project, highDetail, minimumPitch)
     local propSpan = highDetail and 5.5 or PROP_SPAN
     local drawProps = camera.span <= propSpan
     local minBuildingRadius = highDetail and 4 or 6
@@ -71,12 +101,29 @@ local function scanPlacements(scene, camera, left, top, right, bottom, tiles, li
     local size = camera.scale / TILE_YARDS
     local relevanceLimit = min(camera.halfWidth, camera.halfHeight) * 0.24
     local models = ns.objectModels
+    local cache = minimumPitch and getOrbitCache(scene, camera, tiles, highDetail, minimumPitch)
     for row = max(0, top - overhang), min(WORLD_TILES - 1, bottom - 1 + overhang) do
         for column = max(0, left - overhang), min(WORLD_TILES - 1, right - 1 + overhang) do
-            local bytes = tiles[row * WORLD_TILES + column]
+            local tile = row * WORLD_TILES + column
+            local bytes = tiles[tile]
             if bytes then
                 local drawTileProps = drawProps and row >= top - 1 and row <= bottom
                     and column >= left - 1 and column <= right
+                local key, source, collected
+                if cache then
+                    key = tile * 2 + (drawTileProps and 1 or 0)
+                    local list = cache.lists[key]
+                    if list and list.source == bytes then
+                        bytes = list.bytes or bytes
+                    elseif list or cache.tilesCached < ORBIT_TILE_LIMIT then
+                        if not list then
+                            cache.tilesCached = cache.tilesCached + 1
+                        elseif list.bytes then
+                            cache.count = cache.count - #list.bytes / RECORD_SIZE
+                        end
+                        collected, source = {}, bytes
+                    end
+                end
                 for offset = 1, #bytes - RECORD_SIZE + 1, RECORD_SIZE do
                     local id0, id1, id2, id3 = byte(bytes, offset, offset + 3)
                     local id = id0 + 256 * (id1 + 256 * (id2 + 256 * id3))
@@ -95,6 +142,13 @@ local function scanPlacements(scene, camera, left, top, right, bottom, tiles, li
                             local x = column + (xLow + 256 * xHigh) / (32 * TILE_YARDS)
                             local y = row + (yLow + 256 * yHigh) / (32 * TILE_YARDS)
                             local height = signed16(heightLow + 256 * heightHigh) / 8
+                            if collected and insideOrbit(cache, x, y, height, radius) then
+                                if cache.count + #collected == ORBIT_RECORD_LIMIT then
+                                    collected = false
+                                else
+                                    collected[#collected + 1] = sub(bytes, offset, offset + RECORD_SIZE - 1)
+                                end
+                            end
                             local screenX, screenY = project(camera, x, y, height)
                             local dx, dy = screenX - camera.halfWidth, screenY - camera.halfHeight
                             if abs(dx) <= camera.halfWidth + radius and abs(dy) <= camera.halfHeight + radius then
@@ -112,7 +166,39 @@ local function scanPlacements(scene, camera, left, top, right, bottom, tiles, li
                         end
                     end
                 end
+                if collected ~= nil then
+                    if collected then cache.count = cache.count + #collected end
+                    -- Overflow falls back to reading the full tile for this orbit.
+                    cache.lists[key] = { source = source, bytes = collected and table.concat(collected) }
+                end
             end
+        end
+    end
+end
+
+-- Visit materials from the placements already ranked by the opening draw.
+-- Some can become visible as the camera turns even if they had no drawn
+-- faces from the opening angle. Reuse its scan and avoid geometry decoding.
+function ns.VisitNearbySceneryMaterials(scene, regionKey, camera, highDetail, visit)
+    if scene.regionKey ~= regionKey or not ns.VisitObjectMaterials then return end
+
+    local seen = {}
+    local seenOpaque, seenTranslucent = {}, {}
+    local function uniqueMaterial(fileID, opaque)
+        local materials = opaque and seenOpaque or seenTranslucent
+        if materials[fileID] then return end
+        materials[fileID] = true
+        return visit(fileID, opaque)
+    end
+    local nearSpan = highDetail and 4 or NEAR_MODEL_SPAN
+    for _, placement in ipairs(scene.candidates) do
+        local id = placement.id
+        if not seen[id] then
+            local opaque = ns.objectModels[id].kind == "wmo"
+            if ns.VisitObjectMaterials(id, opaque, uniqueMaterial) == false then return end
+            if camera.span <= nearSpan
+                and ns.VisitObjectMaterials(id + NEAR_MODEL_OFFSET, opaque, uniqueMaterial) == false then return end
+            seen[id] = true
         end
     end
 end
@@ -265,6 +351,7 @@ end
 local function placeModel(points, candidate, model, camera, project, putFace, remaining, count, putFootprint)
     local left, top, right, bottom = projectVertices(points, candidate, model, camera, project, putFootprint)
     local previous = count
+    local width, height = camera.halfWidth * 2, camera.halfHeight * 2
     local textureIDs, uvs = model.textureIDs, model.uvs
     local colors, materials, blendModes = model.colors, model.materials, model.blendModes
     -- Legacy prototypes lack per-material modes. WMO alpha often stores
@@ -272,8 +359,13 @@ local function placeModel(points, candidate, model, camera, project, putFace, re
     local defaultBlend = ns.objectModels[candidate.id].kind == "wmo" and "DISABLE" or "BLEND"
     for index = 1, #model.faces, 3 do
         local a, b, c = points[model.faces[index]], points[model.faces[index + 1]], points[model.faces[index + 2]]
-        local area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
-        if abs(area) > 0.01 then
+        local ax, ay, bx, by, cx, cy = a.x, a.y, b.x, b.y, c.x, c.y
+        local area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        -- Cheap conservative rejection before resolving UVs or calculating
+        -- lighting. A triangle crossing an edge still reaches the renderer.
+        if (area > 0.01 or area < -0.01)
+            and (ax >= 0 or bx >= 0 or cx >= 0) and (ax <= width or bx <= width or cx <= width)
+            and (ay >= 0 or by >= 0 or cy >= 0) and (ay <= height or by <= height or cy <= height) then
             local faceIndex = (index + 2) / 3
             local material = materials and byte(materials, faceIndex) or 1
             local fileID = textureIDs and textureIDs[material]
@@ -305,7 +397,8 @@ local function placeModel(points, candidate, model, camera, project, putFace, re
     return count
 end
 
-function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dragging, budget, project, putFace, putFootprint, highDetail)
+function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dragging, budget, project, putFace, putFootprint, highDetail, minimumPitch)
+    scene.regionKey = nil
     local tiles = regionKey and ns.objectTiles and ns.objectTiles[regionKey]
     local maxScenerySpan = highDetail and 18 or MAX_SCENERY_SPAN
     if not tiles or not ns.objectModels or not ns.GetObjectModel or camera.span > maxScenerySpan
@@ -316,7 +409,12 @@ function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dr
         scene.candidates[index] = nil
     end
     local candidateLimit = dragging and (highDetail and 42 or 24) or (highDetail and 96 or 44)
-    scanPlacements(scene, camera, left, top, right, bottom, tiles, candidateLimit, project, highDetail)
+    -- The viewer supplies its pitch bound only during a close rotation.
+    if dragging or camera.span > NEAR_MODEL_SPAN or (minimumPitch and camera.pitch < minimumPitch) then
+        minimumPitch = nil
+    end
+    scanPlacements(scene, camera, left, top, right, bottom, tiles, candidateLimit, project, highDetail, minimumPitch)
+    scene.regionKey = regionKey
     -- The small dragging budget shows more when props keep their own rank.
     local propReserve = 0
     if highDetail and not dragging then

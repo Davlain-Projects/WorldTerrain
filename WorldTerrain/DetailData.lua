@@ -4,7 +4,7 @@ ns.detailSampleSide = 8
 ns.detailFiles, ns.detailRepeats, ns.detailTiles = {}, {}, {}
 
 local byte = string.byte
-local floor = math.floor
+local floor, min = math.floor, math.min
 
 local function short(blob, offset)
     local low, high = byte(blob, offset, offset + 1)
@@ -65,4 +65,25 @@ function ns.SampleTerrainDetail(regionKey, tileKey, tileU, tileV)
     local secondMaterial = short(blob, offset + 1 + second * 2)
     return ns.detailFiles[firstMaterial], ns.detailFiles[secondMaterial], blend,
         ns.detailRepeats[firstMaterial], ns.detailRepeats[secondMaterial]
+end
+
+-- Each ground chunk already lists its material IDs before the fine samples.
+-- Read those palettes to prepare images without decoding the blend samples.
+function ns.VisitTerrainDetailFiles(regionKey, tileKey, left, top, right, bottom, visit)
+    local region = ns.detailTiles[regionKey]
+    local blob = region and region[tileKey]
+    if not blob then return end
+
+    for row = floor(top * 16), min(15, floor(bottom * 16)) do
+        for column = floor(left * 16), min(15, floor(right * 16)) do
+            local offset = short(blob, (row * 16 + column) * 2 + 1)
+            if offset > 0 then
+                local count = byte(blob, offset + 1) % 16
+                for layer = 1, count do
+                    local material = short(blob, offset + layer * 2)
+                    if visit(ns.detailFiles[material]) == false then return false end
+                end
+            end
+        end
+    end
 end

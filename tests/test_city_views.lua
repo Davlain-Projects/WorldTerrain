@@ -1,10 +1,16 @@
 -- Standalone Lua 5.1 tests for the rendered city images.
 local TILE_YARDS = 1600 / 3
 local available, created, layerOn = true, 0, true
+local missingAsset
+local textureBinds = 0
 
 local function texture()
     local t = {}
-    function t:SetTexture(asset) self.asset = asset return available end
+    function t:SetTexture(asset)
+        self.asset = asset
+        if asset then textureBinds = textureBinds + 1 end
+        return available and not (missingAsset and asset and asset:match(missingAsset))
+    end
     function t:SetBlockingLoadsRequested(wait) self.wait = wait end
     function t:AddMaskTexture(mask) self.mask = mask end
     function t:SetAllPoints(target) self.target = target end
@@ -83,6 +89,34 @@ assert(state.cityLayer.images[1].asset:match("CityViews\\fixture_02$") and #stat
 assert(state.cityLayer.mask.asset:match("fixture_mask%.tga$"))
 assert(state.cityLayer.images[1].mask == state.cityLayer.mask and state.cityLayer.mask.target == state.cityLayer.area)
 assert(state.cityLayer.holder.shown and state.cityLayer.holder.level == 193)
+for _, index in ipairs({ 1, 3 }) do
+    local adjacent = state.cityLayer.slots[index + 1].images[1]
+    assert(adjacent and adjacent.asset:match(string.format("_%02d$", index))
+        and not adjacent.shown and adjacent.wait == false, "opening a city should prepare both neighboring angles")
+end
+do
+    local compact = newState()
+    assert(refresh(compact) and #compact.cityLayer.slots == 16)
+    local initialBinds = textureBinds
+    compact.drag = "LeftButton"
+    for bearing = 0, 15 do
+        compact.camera.yaw = bearing * step
+        assert(refresh(compact) and compact.cityLayer.images[1].wait == true,
+            "each shown angle should request blocking loads when promoted")
+    end
+    assert(textureBinds == initialBinds, "a complete turn must reuse the prepared city images")
+end
+
+do
+    missingAsset = "fixture_03$"
+    local missingNeighbor = newState()
+    assert(refresh(missingNeighbor) and missingNeighbor.cityLayer.key == "fixture_02"
+        and missingNeighbor.cityLayer.holder.shown, "an unavailable prefetch must leave the visible city intact")
+    missingNeighbor.camera.yaw = 3 * step
+    assert(not refresh(missingNeighbor) and not missingNeighbor.cityLayer.holder.shown,
+        "an unavailable visible direction must fall back to the 3D scene")
+    missingAsset = nil
+end
 
 -- The image uses exactly the viewer's projection while panning and zooming.
 for _, view in ipairs({ { 40.5, 39.2, 1 }, { 40.3, 38.9, 1 }, { 40.45, 39.15, 0.35 } }) do
@@ -223,6 +257,12 @@ layerOn = true
 state = newState()
 state.regionKey, state.camera.x, state.camera.y, state.camera.span = "Azeroth", 30.2, 48.1, 3
 assert(refresh(state) and #state.cityLayer.images == 4)
+local preparedMultipanel = 0
+for _, slot in pairs(state.cityLayer.slots) do
+    if slot.key then preparedMultipanel = preparedMultipanel + 1 end
+end
+assert(preparedMultipanel == 3 and #state.cityLayer.slots <= 4,
+    "multi-panel cities should prepare only the current and neighboring angles")
 do
     local area, images = state.cityLayer.area, state.cityLayer.images
     for part, offset in ipairs({ { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 } }) do
@@ -238,7 +278,8 @@ do
     assert(current[1].shown and current[1].asset:match("fixture_02$"))
     for _, slot in ipairs(state.cityLayer.slots) do
         for _, image in ipairs(slot.images) do
-            assert(image == current[1] or not image.shown and image.asset == nil, "old images must be released")
+            assert(image == current[1] or not image.shown
+                and (image.asset == nil or image.asset:match("fixture_%d%d$")), "old images must be released")
         end
     end
 end

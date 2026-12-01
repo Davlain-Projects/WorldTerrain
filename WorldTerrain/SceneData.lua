@@ -27,18 +27,45 @@ local function readShorts(blob, offset, count, scale)
     return values, offset
 end
 
-function ns.GetObjectModel(fileID)
-    local loaded = cache[fileID]
-    if loaded then return loaded end
+local function modelPayload(fileID)
     local metadata = ns.objectModels[fileID]
     local blob = ns.objectModelBytes[fileID]
     if not metadata or not blob then return end
-    local vertexCount = metadata.vertexCount
-    local faceCount = metadata.faceCount
     local materialCount = metadata.materialCount
-    local oldLength = 6 * vertexCount + 19 * faceCount + 7 * materialCount
+    local oldLength = 6 * metadata.vertexCount + 19 * metadata.faceCount + 7 * materialCount
     local hasBlends = #blob == oldLength + materialCount and materialCount > 0
     if #blob ~= oldLength and not hasBlends then return end
+    return metadata, blob, hasBlends
+end
+
+-- Inspect the texture IDs in the packed model without decoding its vertices,
+-- faces, or UV coordinates or occupying a slot in the model cache.
+function ns.VisitObjectMaterials(fileID, defaultOpaque, visit)
+    local metadata, blob, hasBlends = modelPayload(fileID)
+    if not metadata then return end
+    local count = metadata.materialCount
+    local textureOffset = 1 + 6 * metadata.vertexCount + 7 * metadata.faceCount + 3 * count
+    local blendOffset = #blob - count
+    for index = 1, count do
+        local a, b, c, d = byte(blob, textureOffset, textureOffset + 3)
+        local textureID = a + b * 256 + c * 65536 + d * 16777216
+        local opaque = defaultOpaque
+        if hasBlends then
+            opaque = byte(blob, blendOffset + index) == 0
+        end
+        if textureID ~= 0 and visit(textureID, opaque) == false then
+            return false
+        end
+        textureOffset = textureOffset + 4
+    end
+end
+
+function ns.GetObjectModel(fileID)
+    local loaded = cache[fileID]
+    if loaded then return loaded end
+    local metadata, blob, hasBlends = modelPayload(fileID)
+    if not metadata then return end
+    local vertexCount, faceCount, materialCount = metadata.vertexCount, metadata.faceCount, metadata.materialCount
 
     local vertices, offset = readShorts(blob, 1, vertexCount * 3, metadata.vertexStep)
     local faces

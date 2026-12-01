@@ -257,12 +257,49 @@ for _, line in ipairs(routeHost.lines) do
 end
 assert(visibleLines > 20, "route overlay should render flight and sailing segments")
 local projectWorldPoint = viewer.ProjectWorldPoint
+local routeCalls = {}
+for _, line in ipairs(routeHost.lines) do
+    for _, method in ipairs({ "SetColorTexture", "SetThickness", "SetStartPoint", "SetEndPoint", "Show", "Hide" }) do
+        local original = line[method]
+        line[method] = function(self, ...)
+            routeCalls[method] = (routeCalls[method] or 0) + 1
+            original(self, ...)
+        end
+    end
+end
+
+local firstLine = routeHost.lines[1]
+local originalX, originalY = firstLine.startPoint[3], firstLine.startPoint[4]
+viewer.ProjectWorldPoint = function(_, x, y) return x * 800 + 41, y * 450 + 40 end
+routes:Draw()
+assert(routeCalls.SetStartPoint == visibleLines and routeCalls.SetEndPoint == visibleLines
+    and math.abs(firstLine.startPoint[3] - originalX - 1) < 1e-8 and firstLine.startPoint[4] == originalY,
+    "route endpoints should follow the camera")
+assert(not routeCalls.SetColorTexture and not routeCalls.SetThickness and not routeCalls.Show,
+    "a camera move must avoid resending unchanged line style or visibility")
+
+routeCalls = {}
+local originalAlpha = firstLine.color[4]
+currentSpan = 11
+routes:Draw()
+assert(routeCalls.SetColorTexture == visibleLines and firstLine.color[4] < originalAlpha
+    and not routeCalls.SetThickness and not routeCalls.Show,
+    "zoom should still update every visible line's fade")
+
+routeCalls = {}
 viewer.ProjectWorldPoint = function(_, x, y) return x * 800 + 40, y * 450 + 600 end
 routes:Draw()
 for _, line in ipairs(routeHost.lines) do
     assert(not line:IsVisible(), "routes above the viewport must be clipped")
 end
+assert(routeCalls.Hide == visibleLines, "clipping must hide every outgoing visible line")
+routeCalls = {}
+routes:Draw()
+assert(not routeCalls.Hide, "already hidden lines must stay hidden without more calls")
+
 viewer.ProjectWorldPoint = projectWorldPoint
+routes:Draw()
+assert(routeCalls.Show == visibleLines and firstLine:IsVisible(), "returning routes must become visible")
 routes:Clear()
 visibleLines = 0
 for _, line in ipairs(routeHost.lines) do

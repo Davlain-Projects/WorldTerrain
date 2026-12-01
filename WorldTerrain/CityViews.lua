@@ -11,9 +11,10 @@ local MAX_WIDTHS = 2.2
 local ANGLE_TOLERANCE = 1e-4
 -- Share of the distance to the nearest screen edge within which a city shows.
 local VISIBLE_SHARE = 0.85
--- Images kept loaded. The number of directions must be a multiple of this, so
--- the direction shown and the ones beside it always use different slots.
-local SLOTS = 4
+-- Multipanel city images use a rolling window. Compact cities can keep
+-- a whole turn of single-panel views ready in the background.
+local ROLLING_SLOTS = 4
+local MAX_SINGLE_PANEL_DIRECTIONS = 16
 local abs, floor, max, min, sqrt = math.abs, math.floor, math.max, math.min, math.sqrt
 local cos, rad, sin = math.cos, math.rad, math.sin
 
@@ -74,11 +75,7 @@ local function createLayer(state)
     end
     local mask = area:CreateMaskTexture()
     mask:SetAllPoints(area)
-    local layer = { holder = holder, area = area, mask = mask, slots = {} }
-    for slot = 1, SLOTS do
-        layer.slots[slot] = { images = {} }
-    end
-    return layer
+    return { holder = holder, area = area, mask = mask, slots = {} }
 end
 
 local function getImage(layer, slot, part)
@@ -95,15 +92,23 @@ local function getImage(layer, slot, part)
     return image
 end
 
+local function releaseSlot(slot)
+    for _, image in ipairs(slot.images) do
+        image:SetShown(false)
+        image:SetTexture(nil)
+    end
+    slot.key, slot.prepared = nil, nil
+end
+
 local function releaseImages(layer)
-    for _, slot in ipairs(layer.slots) do
-        for _, image in ipairs(slot.images) do
-            image:SetShown(false)
-            image:SetTexture(nil)
+    for _, slot in pairs(layer.slots) do
+        if slot.key then
+            releaseSlot(slot)
         end
-        slot.key = nil
     end
     layer.key, layer.city, layer.images = nil, nil, nil
+    layer.warmed, layer.failedPreloads = nil, nil
+    layer.mask:SetTexture(nil)
 end
 
 -- Load an image, and show it unless it is only prepared for later. A city with
@@ -121,12 +126,24 @@ local function load(state, city, index, prepare)
     if layer.key == key then
         return true
     end
-    local slot, parts, ok = layer.slots[index % SLOTS + 1], city.columns * city.rows, true
+    local parts, ok = city.columns * city.rows, true
     if layer.city ~= city.name then
         releaseImages(layer)
         layer.city = city.name
+        layer.fullTurn = parts == 1 and city.directions <= MAX_SINGLE_PANEL_DIRECTIONS
+        layer.slotCount = layer.fullTurn and city.directions or ROLLING_SLOTS
+        layer.failedPreloads = {}
         ok = layer.mask:SetTexture(PATH .. city.name .. "_mask.tga",
             "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE") ~= false
+    end
+    if prepare and layer.failedPreloads[key] then
+        return false
+    end
+    local slotIndex = index % layer.slotCount + 1
+    local slot = layer.slots[slotIndex]
+    if not slot then
+        slot = { images = {} }
+        layer.slots[slotIndex] = slot
     end
     if slot.key ~= key then
         for part = 1, parts do
@@ -139,8 +156,14 @@ local function load(state, city, index, prepare)
             end
             ok = ok and image:SetTexture(PATH .. file, "CLAMP", "CLAMP", "TRILINEAR") ~= false
         end
+        slot.prepared = prepare or nil
     end
     if not ok then
+        releaseSlot(slot)
+        if prepare then
+            layer.failedPreloads[key] = true
+            return false
+        end
         releaseImages(layer)
         state.missingCities = state.missingCities or {}
         state.missingCities[city.name] = true
@@ -148,7 +171,18 @@ local function load(state, city, index, prepare)
     end
     slot.key = key
     if not prepare then
-        for _, other in ipairs(layer.slots) do
+        if slot.prepared then
+            -- The direction may be selected before its background read
+            -- finishes. Request a blocking load on promotion without rebinding.
+            for part = 1, parts do
+                local image = slot.images[part]
+                if image.SetBlockingLoadsRequested then
+                    image:SetBlockingLoadsRequested(true)
+                end
+            end
+            slot.prepared = nil
+        end
+        for _, other in pairs(layer.slots) do
             for part, image in ipairs(other.images) do
                 image:SetShown(other == slot and part <= parts)
             end
@@ -165,9 +199,12 @@ function ns.HideCityView(state)
 end
 
 function ns.ReleaseCityView(state)
-    if state.cityLayer and state.cityLayer.city then
-        state.cityLayer.holder:Hide()
-        releaseImages(state.cityLayer)
+    local layer = state.cityLayer
+    if layer then
+        layer.holder:Hide()
+        if layer.city then
+            releaseImages(layer)
+        end
     end
 end
 
@@ -190,6 +227,16 @@ function ns.SnapCityView(state)
         if turning then
             -- Keep the part of the turn that has not reached the next image.
             state.cityTurn = camera.yaw + rest - yaw
+        end
+        local layer = state.cityLayer
+        if layer.fullTurn then
+            if not layer.warmed then
+                for direction = 0, city.directions - 1 do
+                    load(state, city, direction, true)
+                end
+                layer.warmed = true
+            end
+        else
             load(state, city, (index + 1) % city.directions, true)
             load(state, city, (index - 1) % city.directions, true)
         end
@@ -206,8 +253,11 @@ function ns.DrawCityView(state)
     local index, _, offset
     if city then
         index, _, offset = nearestDirection(city, camera.yaw)
+    else
+        ns.ReleaseCityView(state)
+        return false
     end
-    if not city or offset > ANGLE_TOLERANCE or abs(camera.pitch - rad(city.pitch)) > ANGLE_TOLERANCE
+    if offset > ANGLE_TOLERANCE or abs(camera.pitch - rad(city.pitch)) > ANGLE_TOLERANCE
         or not load(state, city, index) then
         ns.HideCityView(state)
         return false
