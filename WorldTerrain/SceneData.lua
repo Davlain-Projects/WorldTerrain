@@ -60,6 +60,30 @@ function ns.VisitObjectMaterials(fileID, defaultOpaque, visit)
     end
 end
 
+-- Packs without vegetation tags: treat a prop as foliage when enough of its
+-- faces use cutout (alpha-keyed) materials, as tree crowns and bushes do.
+-- Reads only the material bytes, without decoding or caching the model.
+local FOLIAGE_SHARE = 0.3
+function ns.HasCutoutFoliage(fileID)
+    local metadata, blob, hasBlends = modelPayload(fileID)
+    if not metadata or not hasBlends or metadata.kind ~= "m2" then return false end
+    local count, faceCount = metadata.materialCount, metadata.faceCount
+    local blendOffset = #blob - count
+    local cutout, any = {}, false
+    for index = 1, count do
+        if byte(blob, blendOffset + index) == 1 then
+            cutout[index], any = true, true
+        end
+    end
+    if not any or faceCount == 0 then return false end
+    local first = 1 + 6 * metadata.vertexCount + 6 * faceCount + 3 * count
+    local hits = 0
+    for index = first, first + faceCount - 1 do
+        if cutout[byte(blob, index)] then hits = hits + 1 end
+    end
+    return hits >= faceCount * FOLIAGE_SHARE
+end
+
 function ns.GetObjectModel(fileID)
     local loaded = cache[fileID]
     if loaded then return loaded end

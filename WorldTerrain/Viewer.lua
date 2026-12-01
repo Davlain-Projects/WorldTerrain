@@ -1041,6 +1041,11 @@ local function updateMesh(state, orbitPitch)
         if panning then
             sceneCap = high and HIGH_DRAG_SCENERY_FACES or DRAG_SCENERY_FACES
         end
+        local options = state.sceneryOptions
+        if ns.SceneryAmountFactor then
+            -- maxFaces below still bounds the larger presets.
+            sceneCap = floor(sceneCap * ns.SceneryAmountFactor(options.amount))
+        end
         local reservedDetail = not painted and opacity >= 0.025 and min(detailCapacity, terrainCount) or 0
         local detailReserve = is3D and not high and reservedDetail or 0
         local sceneBudget = min(maxFaces - count - detailReserve, sceneCap)
@@ -1048,7 +1053,7 @@ local function updateMesh(state, orbitPitch)
         local adjustHeight = step > 1 and state.adjustSceneryHeight or nil
         scenery = ns.AppendScenery(state.scenery, state.regionKey, camera,
             state.visibleLeft, state.visibleTop, state.visibleRight, state.visibleBottom,
-            panning, sceneBudget, project, state.putObjectFace, putFootprint, high, orbitPitch, adjustHeight)
+            panning, sceneBudget, project, state.putObjectFace, putFootprint, high, orbitPitch, adjustHeight, options)
         count = count + scenery
         if state.hasGroundFootprint then
             local groundCap = high and HIGH_GROUND_OVERLAYS or MAX_GROUND_OVERLAYS
@@ -1539,6 +1544,7 @@ local function drawFaces(state)
     end
     if not keepAssets or regionChanged or not scope or scope.painted ~= state.paintedActive
         or scope.high ~= state.highDetail or scope.objects ~= state.objectsEnabled
+        or scope.sceneryOptions ~= state.sceneryOptions
         or camera.span > scope.span * 2 or camera.span * 2 < scope.span
         or horizontal > scope.horizontal * 1.25 or vertical > scope.vertical * 1.25
         or camera.pitch < max(MIN_PITCH, scope.pitch - PRELOAD_TILT_MARGIN)
@@ -1551,7 +1557,7 @@ local function drawFaces(state)
                 span = camera.span, scale = camera.scale, pitch = camera.pitch, height = camera.height,
                 x = camera.x, y = camera.y, horizontal = horizontal, vertical = vertical,
                 painted = state.paintedActive, terrain = state.terrain, regionKey = state.regionKey,
-                high = state.highDetail, objects = state.objectsEnabled,
+                high = state.highDetail, objects = state.objectsEnabled, sceneryOptions = state.sceneryOptions,
                 wide = #state.visibleTiles > RETAINED_TILE_LIMIT,
                 seen = not state.paintedActive and {} or nil,
             }
@@ -2020,6 +2026,7 @@ function ns.CreateViewer(parent)
         terrainCache = {},
         objectsEnabled = true,
         highDetail = false,
+        sceneryOptions = { amount = "high", priority = "value", stumps = false },
         mapStyle = "satellite",
         paintedActive = false,
         scenery = { candidates = {}, candidatePool = {}, points = {} },
@@ -2210,6 +2217,29 @@ function ns.CreateViewer(parent)
 
     function frame:IsHighDetail()
         return state.highDetail == true
+    end
+
+    -- Graphics options: object amount preset, building priority and
+    -- vegetation stumps. Missing or unknown values use the defaults.
+    function frame:SetSceneryOptions(options)
+        options = type(options) == "table" and options or {}
+        local amount = options.amount
+        if amount ~= "low" and amount ~= "medium" and amount ~= "ultra" then
+            amount = "high"
+        end
+        local priority = options.priority == "distance" and "distance" or "value"
+        local stumps = options.stumps == true
+        local current = state.sceneryOptions
+        if current.amount ~= amount or current.priority ~= priority or current.stumps ~= stumps then
+            -- A new table also tells the texture preloader to start over.
+            state.sceneryOptions = { amount = amount, priority = priority, stumps = stumps }
+            state.dirty = true
+        end
+    end
+
+    function frame:GetSceneryOptions()
+        local current = state.sceneryOptions
+        return { amount = current.amount, priority = current.priority, stumps = current.stumps }
     end
 
     function frame:SetMapStyle(style)
