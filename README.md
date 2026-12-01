@@ -47,6 +47,12 @@ The **Objects** control displays buildings, bridges and outdoor props using simp
 
 High detail keeps the full 3D scene detail when rotating. Turning High detail off uses a smaller scene budget for smoother movement. When a 3D view opens, the addon prepares terrain images around the camera in small batches, including tiles beyond the opening angle. Both modes keep texture references across turns. In dense scenes, additional objects can load as they come into view. On opening a compact city view such as Theramore, the addon requests every direction in the background. Larger multi-panel views prepare the two neighboring directions. The viewer releases its texture references after the map has been hidden for 15 seconds.
 
+The gear button next to **Objects** opens the graphics options. They are saved with your other settings and apply at once:
+
+- **Object amount** (Low, Medium, High, Ultra) scales how many objects the 3D view considers and its scenery face budget. High is the default. Ultra stays within the viewer's fixed face limits.
+- **Building priority**: **By value** (default) favors buildings that show more of a city for each face and keeps buildings ahead of props while dragging. **By distance** ranks buildings mainly by size and distance from the camera.
+- **Vegetation: cut (stumps only)**, off by default, draws every tree and bush as a short low-poly stump at the same place. It does not load the original models, which can make dense forests faster. Giant flat-crowned trees stay hidden. Packages built with this version tag vegetation by model name. Older packages fall back to models made mostly of cutout foliage, which can miss some plants or include other cutout props.
+
 The navigation map covers outdoor scenery. Walkable interiors, separate dungeon floors, collision and underground corridors are outside its scope. Small ledges can fall between height samples, and overhead map art can show roof detail beneath the rendered building.
 
 ## 3D NPCs and observations
@@ -92,6 +98,7 @@ python tools/read_materials.py "$CLIENT" "$CASC_LIB" "$BUILD/scenery-originals" 
 python tools/scene_materials.py pack "$BUILD/scenery-materials.csv" "$BUILD/scenery-originals" --addon "$ADDON" --skip-unsupported --models "$BUILD/models" "$BUILD/near-models"
 
 # Reconvert with the fallback colors of those textures, then split the cities.
+# The forced reconversion also tags vegetation props for the stump option.
 python tools/scene_source.py "$CLIENT" "$CASC_LIB" "$BUILD/terrain" "$BUILD/placements" "$BUILD/models" --near-models "$BUILD/near-models" --textures "$BUILD/scenery-originals" --force
 python tools/scene_source.py "$CLIENT" "$CASC_LIB" "$BUILD/terrain" "$BUILD/placements" "$BUILD/models" --near-models "$BUILD/near-models" --textures "$BUILD/scenery-originals" --split-cities
 python tools/pack_objects.py --placements "$BUILD/placements" --models "$BUILD/models" --near-models "$BUILD/near-models" --addon "$ADDON"

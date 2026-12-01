@@ -32,6 +32,16 @@ local text = spanish and {
     objectsOff = "Objetos: no",
     objectsTipOn = "Oculta las construcciones y los objetos 3D. El relieve sigue visible. Acércate para ver los objetos cuando están activados.",
     objectsTipOff = "Muestra las construcciones y los objetos 3D. Acércate para verlos sobre el terreno.",
+    optionsShort = "Opc.",
+    optionsTip = "Opciones gráficas: cantidad de objetos, prioridad de edificios y vegetación.",
+    graphics = {
+        amount = "Cantidad de objetos",
+        amounts = { low = "Bajo (más rápido)", medium = "Medio", high = "Alto (predeterminado)", ultra = "Ultra (más lento)" },
+        priority = "Prioridad de edificios",
+        priorities = { value = "Por valor (predeterminado)", distance = "Por distancia" },
+        vegetation = "Vegetación",
+        stumps = "Vegetación: cortar (solo troncos)",
+    },
     filters = {
         quests = "Misiones",
         services = "Servicios de ciudad (Questie)",
@@ -125,6 +135,16 @@ local text = spanish and {
     objectsOff = "Objects: Off",
     objectsTipOn = "Hide buildings and 3D objects. Terrain elevation stays visible. Zoom in to see objects when enabled.",
     objectsTipOff = "Show buildings and 3D objects. Zoom in to see them rise above the terrain.",
+    optionsShort = "Opt.",
+    optionsTip = "Graphics options: object amount, building priority and vegetation.",
+    graphics = {
+        amount = "Object amount",
+        amounts = { low = "Low (fastest)", medium = "Medium", high = "High (default)", ultra = "Ultra (slowest)" },
+        priority = "Building priority",
+        priorities = { value = "By value (default)", distance = "By distance" },
+        vegetation = "Vegetation",
+        stumps = "Vegetation: cut (stumps only)",
+    },
     filters = {
         quests = "Quests",
         services = "City services (Questie)",
@@ -707,6 +727,28 @@ end
 
 local function highDetailEnabled()
     return type(WorldTerrainSettings) ~= "table" or WorldTerrainSettings.highDetail ~= false
+end
+
+-- Graphics options. Missing or unknown saved values mean the defaults,
+-- which reproduce the renderer's tuned behavior.
+local SCENERY_AMOUNTS = { "low", "medium", "high", "ultra" }
+local BUILDING_PRIORITIES = { "value", "distance" }
+
+local function savedObjectAmount()
+    local value = type(WorldTerrainSettings) == "table" and WorldTerrainSettings.objectAmount
+    for _, key in ipairs(SCENERY_AMOUNTS) do
+        if value == key then return key end
+    end
+    return "high"
+end
+
+local function savedBuildingPriority()
+    local value = type(WorldTerrainSettings) == "table" and WorldTerrainSettings.buildingPriority
+    return value == "distance" and "distance" or "value"
+end
+
+local function vegetationStumpsEnabled()
+    return type(WorldTerrainSettings) == "table" and WorldTerrainSettings.vegetationStumps == true
 end
 
 local function paintedMapEnabled()
@@ -1365,6 +1407,16 @@ local function installOnMap(map, buttonAnchor, canvas)
         label:SetPoint("RIGHT", layers, "RIGHT", -5, 0)
     end
     local objects = makeButton("WorldTerrainObjects", toolbar, text.objectsOn, 82)
+    local graphicsOptions = makeButton("WorldTerrainOptions", toolbar, text.optionsShort, 28, text.optionsTip)
+    do
+        local icon = graphicsOptions:CreateTexture(nil, "ARTWORK")
+        if icon:SetTexture([[Interface\Icons\INV_Misc_Gear_01]]) ~= false then
+            icon:SetSize(16, 16)
+            icon:SetPoint("CENTER")
+            icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            graphicsOptions:GetFontString():SetAlpha(0)
+        end
+    end
     local zoomOut = makeZoomButton("WorldTerrainZoomOut", toolbar, false, text.zoomOut)
     local zoomIn = makeZoomButton("WorldTerrainZoomIn", toolbar, true, text.zoomIn)
     zoomIn:SetPoint("RIGHT", zoomOut, "LEFT", -4, 0)
@@ -1480,12 +1532,12 @@ local function installOnMap(map, buttonAnchor, canvas)
 
     local function layoutToolbar(width)
         local narrow = width < 860
-        selector:SetWidth(narrow and width > 0 and math.max(90, math.min(152, width - 270)) or 152)
+        selector:SetWidth(narrow and width > 0 and math.max(90, math.min(152, width - 303)) or 152)
         local searchWidth
         if narrow then
             searchWidth = width > 0 and math.max(96, math.min(260, width - 284)) or 150
         else
-            searchWidth = math.max(120, math.min(220, width - 706))
+            searchWidth = math.max(120, math.min(220, width - 739))
         end
         searchBox:SetWidth(searchWidth)
         searchResults:SetWidth(math.max(250, searchWidth))
@@ -1502,6 +1554,7 @@ local function installOnMap(map, buttonAnchor, canvas)
         mode3D:ClearAllPoints()
         layers:ClearAllPoints()
         objects:ClearAllPoints()
+        graphicsOptions:ClearAllPoints()
         searchBox:ClearAllPoints()
         if narrow then
             mode2D:SetPoint("LEFT", selector, "RIGHT", 6, 0)
@@ -1510,12 +1563,14 @@ local function installOnMap(map, buttonAnchor, canvas)
             searchBox:SetPoint("LEFT", locate, "RIGHT", 6, 0)
             layers:SetPoint("TOPRIGHT", toolbar, "TOPRIGHT", -10, -7)
             objects:SetPoint("RIGHT", layers, "LEFT", -5, 0)
+            graphicsOptions:SetPoint("RIGHT", objects, "LEFT", -5, 0)
         else
             mode2D:SetPoint("LEFT", selector, "RIGHT", 6, 0)
             mode3D:SetPoint("LEFT", mode2D, "RIGHT", 2, 0)
             layers:SetPoint("LEFT", mode3D, "RIGHT", 6, 0)
             objects:SetPoint("LEFT", layers, "RIGHT", 5, 0)
-            searchBox:SetPoint("LEFT", objects, "RIGHT", 8, 0)
+            graphicsOptions:SetPoint("LEFT", objects, "RIGHT", 5, 0)
+            searchBox:SetPoint("LEFT", graphicsOptions, "RIGHT", 8, 0)
             locate:SetPoint("RIGHT", reset, "LEFT", -6, 0)
         end
         if coordsText and hint then
@@ -1617,6 +1672,60 @@ local function installOnMap(map, buttonAnchor, canvas)
         end
     end
     updateHighDetail()
+
+    local function updateSceneryOptions()
+        if viewer.SetSceneryOptions then
+            -- The viewer marks itself dirty, so the 3D view rebuilds at once.
+            viewer:SetSceneryOptions({
+                amount = savedObjectAmount(),
+                priority = savedBuildingPriority(),
+                stumps = vegetationStumpsEnabled(),
+            })
+        end
+    end
+    updateSceneryOptions()
+
+    local function saveSceneryOption(key, value)
+        if type(WorldTerrainSettings) ~= "table" then
+            WorldTerrainSettings = {}
+        end
+        WorldTerrainSettings[key] = value
+        updateSceneryOptions()
+    end
+
+    -- The menu only changes addon state and the addon's own frames, so it
+    -- calls no protected API and stays usable in combat, like Layers.
+    if viewer.SetSceneryOptions then
+        graphicsOptions:SetScript("OnClick", function(self)
+            MenuUtil.CreateContextMenu(self, function(_, menu)
+                local labels = text.graphics
+                if menu.CreateTitle then menu:CreateTitle(labels.amount) end
+                for _, key in ipairs(SCENERY_AMOUNTS) do
+                    menu:CreateRadio(labels.amounts[key], function(candidate)
+                        return savedObjectAmount() == candidate
+                    end, function(candidate)
+                        saveSceneryOption("objectAmount", candidate)
+                    end, key)
+                end
+                if menu.CreateDivider then menu:CreateDivider() end
+                if menu.CreateTitle then menu:CreateTitle(labels.priority) end
+                for _, key in ipairs(BUILDING_PRIORITIES) do
+                    menu:CreateRadio(labels.priorities[key], function(candidate)
+                        return savedBuildingPriority() == candidate
+                    end, function(candidate)
+                        saveSceneryOption("buildingPriority", candidate)
+                    end, key)
+                end
+                if menu.CreateDivider then menu:CreateDivider() end
+                if menu.CreateTitle then menu:CreateTitle(labels.vegetation) end
+                menu:CreateCheckbox(labels.stumps, vegetationStumpsEnabled, function()
+                    saveSceneryOption("vegetationStumps", not vegetationStumpsEnabled())
+                end, "vegetationStumps")
+            end)
+        end)
+    else
+        graphicsOptions:Hide()
+    end
 
     local function updateMapStyle()
         if viewer.SetMapStyle then

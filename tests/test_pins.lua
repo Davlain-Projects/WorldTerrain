@@ -564,7 +564,7 @@ do
     function mockMap:GetMapID() return self.mapID end
     function mockMap:OnMapChanged() end
 
-    local terrainCalls, focusCalls = {}, {}
+    local terrainCalls, focusCalls, sceneryCalls = {}, {}, {}
     local activePins = {
         { kind = "service", serviceType = "Auctioneer", label = "Subastador Wabang", description = "Casa de subastas", x = 0.62, y = 0.38 },
         { kind = "service", serviceType = "Banker", label = "Koma", description = "Banco", x = 0.61, y = 0.39 },
@@ -605,6 +605,7 @@ do
             function v:ResetView() end
             function v:Zoom() end
             function v:ProjectMapPoint(x, y) return x * 500, y * 500 end
+            function v:SetSceneryOptions(options) sceneryCalls[#sceneryCalls + 1] = options end
             return v
         end,
         CreatePinLayer = function()
@@ -720,6 +721,69 @@ do
     search:SetText("Orgrimmar")
     assert(results:IsShown())
     search.scripts.OnEnterPressed(search)
+    combat = false
+
+    -- 7. Graphics options (gear button): defaults, ES labels, persistence,
+    -- immediate redraw, narrow layout and combat safety.
+    local optionsButton = assert(WorldTerrainOptions, "Map.lua must create the WorldTerrainOptions toolbar button")
+    local first = sceneryCalls[1]
+    assert(first and first.amount == "high" and first.priority == "value" and first.stumps == false,
+        "a fresh profile must apply the current graphics defaults")
+    assert(#optionsButton.points > 0, "the options button must stay anchored in the narrow toolbar")
+    local builder
+    MenuUtil.CreateContextMenu = function(_, generator) builder = generator end
+    local function openOptions()
+        builder = nil
+        optionsButton.scripts.OnClick(optionsButton)
+        assert(builder, "the options button must open a menu")
+        local entries = { titles = {}, radios = {}, checks = {} }
+        local menu = {}
+        function menu:CreateTitle(label) entries.titles[#entries.titles + 1] = label end
+        function menu:CreateDivider() end
+        function menu:CreateRadio(label, isSelected, setSelected, data)
+            entries.radios[data] = { label = label, isSelected = isSelected, set = setSelected }
+        end
+        function menu:CreateCheckbox(label, isSelected, setSelected, data)
+            entries.checks[#entries.checks + 1] = { label = label, isSelected = isSelected, set = setSelected, data = data }
+        end
+        builder(optionsButton, menu)
+        return entries
+    end
+    local menu = openOptions()
+    local titles = table.concat(menu.titles, "|")
+    assert(titles:find("Cantidad de objetos", 1, true) and titles:find("Prioridad de edificios", 1, true),
+        "the options menu must be localized")
+    for _, key in ipairs({ "low", "medium", "high", "ultra", "value", "distance" }) do
+        assert(menu.radios[key], "missing options radio " .. key)
+    end
+    assert(menu.radios.high.isSelected("high") and menu.radios.value.isSelected("value"),
+        "defaults must be selected when the settings are empty")
+    local stumpsCheck = menu.checks[1]
+    assert(stumpsCheck and stumpsCheck.label:find("Vegetaci", 1, true) and not stumpsCheck.isSelected(stumpsCheck.data),
+        "the vegetation stumps toggle must default to off")
+
+    local calls = #sceneryCalls
+    menu.radios.ultra.set("ultra")
+    assert(WorldTerrainSettings.objectAmount == "ultra" and sceneryCalls[#sceneryCalls].amount == "ultra"
+        and #sceneryCalls > calls, "choosing an amount must persist it and refresh the view")
+    menu.radios.distance.set("distance")
+    assert(WorldTerrainSettings.buildingPriority == "distance" and sceneryCalls[#sceneryCalls].priority == "distance",
+        "choosing a priority must persist it and refresh the view")
+    stumpsCheck.set(stumpsCheck.data)
+    assert(WorldTerrainSettings.vegetationStumps == true and sceneryCalls[#sceneryCalls].stumps == true,
+        "toggling stumps must persist it and refresh the view")
+    menu = openOptions()
+    assert(menu.radios.ultra.isSelected("ultra") and menu.radios.distance.isSelected("distance")
+        and menu.checks[1].isSelected(menu.checks[1].data), "the menu must reflect the saved options")
+    WorldTerrainSettings.objectAmount, WorldTerrainSettings.buildingPriority = "bogus", 7
+    menu = openOptions()
+    assert(menu.radios.high.isSelected("high") and menu.radios.value.isSelected("value"),
+        "invalid saved values must read as the defaults")
+
+    combat = true
+    menu = openOptions()
+    menu.radios.low.set("low")
+    assert(sceneryCalls[#sceneryCalls].amount == "low", "graphics options touch no protected API and work in combat")
     combat = false
 
     -- Restore globals
