@@ -581,6 +581,7 @@ function addon.CreateRouteOverlay(viewer)
     local lines = {}
     local activeRegion
     local usedCount = 0
+    local visibleCount = 0
 
     local function acquireLine(index)
         local line = lines[index]
@@ -641,13 +642,19 @@ function addon.CreateRouteOverlay(viewer)
         end
         usedCount = usedCount + 1
         local line = acquireLine(usedCount)
-        if line._isNativeLine then
+        -- Camera movement usually changes the endpoints and leaves the style alone.
+        if line._routeRed ~= r or line._routeGreen ~= g or line._routeBlue ~= b or line._routeAlpha ~= a then
             line:SetColorTexture(r, g, b, a)
-            line:SetThickness(thickness)
+            line._routeRed, line._routeGreen, line._routeBlue, line._routeAlpha = r, g, b, a
+        end
+        if line._isNativeLine then
+            if line._routeThickness ~= thickness then
+                line:SetThickness(thickness)
+                line._routeThickness = thickness
+            end
             line:SetStartPoint("BOTTOMLEFT", host, cx1, cy1)
             line:SetEndPoint("BOTTOMLEFT", host, cx2, cy2)
         else
-            line:SetColorTexture(r, g, b, a)
             line:SetSize(len, thickness)
             line:ClearAllPoints()
             line:SetPoint("CENTER", host, "BOTTOMLEFT", (cx1 + cx2) * 0.5, (cy1 + cy2) * 0.5)
@@ -655,13 +662,17 @@ function addon.CreateRouteOverlay(viewer)
                 line:SetRotation(math.atan2(dy, dx))
             end
         end
-        line:Show()
+        if usedCount > visibleCount then
+            line:Show()
+            visibleCount = usedCount
+        end
     end
 
     local function hideUnused()
-        for i = usedCount + 1, #lines do
+        for i = usedCount + 1, visibleCount do
             lines[i]:Hide()
         end
+        visibleCount = usedCount
     end
 
     local overlay = {}

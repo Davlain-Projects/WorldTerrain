@@ -55,6 +55,129 @@ toggle:Click()
 assert(overlay:IsVisible() and toggle:GetText() == "2D", "3D mode did not open")
 update()
 assert(hasTerrainFaces(), "Kalimdor dataset did not produce terrain")
+
+-- Exercise the installed overlay telemetry with observable native queries.
+do
+    local bestMap, playerPos, worldPos = C_Map.GetBestMapForUnit, C_Map.GetPlayerMapPosition, C_Map.GetWorldPosFromMapPos
+    local mapPos, mapAtPos, mapInfo = C_Map.GetMapPosFromWorldPos, C_Map.GetMapInfoAtPosition, C_Map.GetMapInfo
+    local cursorPoint, playerLevel, setMarker = viewer.GetCursorMapPoint, UnitLevel, viewer.SetMarker
+    local normalizedCursorX, normalizedCursorY = 0.45, 0.50
+    local playerX, playerY, level = 0.42, 0.45, 10
+    local positionCalls, playerMapCalls, zoneCalls, markerCalls = 0, 0, 0, 0
+    local zoneA, zoneB = 1411, 1413
+    local reverseZones = false
+    local worldSize = 64 * 1600 / 3
+    C_Map.GetBestMapForUnit = function(unit)
+        if unit == "player" then playerMapCalls = playerMapCalls + 1 end
+        return 1414
+    end
+    C_Map.GetPlayerMapPosition = function(mapID, unit)
+        if mapID == 1414 and unit == "player" then
+            positionCalls = positionCalls + 1
+            return CreateVector2D(playerX, playerY)
+        end
+        return playerPos(mapID, unit)
+    end
+    C_Map.GetWorldPosFromMapPos = function(mapID, pos)
+        if mapID == 1414 then
+            local x, y = pos:GetXY()
+            return 1, CreateVector2D((0.5 - y) * worldSize, (0.5 - x) * worldSize)
+        end
+        return worldPos(mapID, pos)
+    end
+    C_Map.GetMapPosFromWorldPos = function(continent, point, mapID)
+        if continent == 1 and (mapID == 1414 or mapID == zoneA or mapID == zoneB) then
+            local north, west = point:GetXY()
+            return mapID, CreateVector2D(0.5 - west / worldSize, 0.5 - north / worldSize)
+        end
+        return mapPos(continent, point, mapID)
+    end
+    C_Map.GetMapInfoAtPosition = function(mapID, x, y)
+        if mapID == 1414 then
+            zoneCalls = zoneCalls + 1
+            return { mapID = (x < 0.5) ~= reverseZones and zoneA or zoneB }
+        end
+        return mapAtPos(mapID, x, y)
+    end
+    C_Map.GetMapInfo = function(mapID)
+        if mapID == zoneA or mapID == zoneB then
+            return { mapID = mapID, name = mapID == zoneA and "Telemetry West" or "Telemetry East",
+                mapType = Enum.UIMapType.Zone }
+        end
+        return mapInfo(mapID)
+    end
+    viewer.GetCursorMapPoint = function() return normalizedCursorX, normalizedCursorY end
+    UnitLevel = function(unit, ...)
+        if unit == "player" then return level end
+        return playerLevel(unit, ...)
+    end
+    viewer.SetMarker = function(self, ...)
+        markerCalls = markerCalls + 1
+        return setMarker(self, ...)
+    end
+
+    local banner = assert(WorldTerrainZoneBanner)
+    local label
+    for _, region in ipairs({ banner:GetRegions() }) do
+        if region:IsObjectType("FontString") then label = region break end
+    end
+    assert(label)
+    local function readCoords()
+        for _, child in ipairs({ overlay:GetChildren() }) do
+            for _, region in ipairs({ child:GetRegions() }) do
+                local value = region:IsObjectType("FontString") and region:GetText()
+                if value and value:find("Cursor:", 1, true) then return value end
+            end
+        end
+    end
+    local function tick(elapsed)
+        overlay:GetScript("OnUpdate")(overlay, elapsed or 0.25)
+    end
+
+    tick()
+    assert(label:GetText():find("Telemetry West", 1, true), "initial hover must show the zone")
+    local initialCoords = assert(readCoords())
+    assert(initialCoords:find("42.0, 45.0", 1, true), "initial player coordinates must be sampled")
+    positionCalls, playerMapCalls, zoneCalls, markerCalls = 0, 0, 0, 0
+    for _ = 1, 4 do tick() end
+    print("WT_IDLE_SIM", "stationary", positionCalls, playerMapCalls, zoneCalls, markerCalls)
+    assert(positionCalls == 4, "stationary overlay must sample player coordinates once per poll")
+    assert(zoneCalls == 0, "unchanged pointer must not repeat expensive zone queries on every poll")
+    assert(markerCalls == 0 and readCoords() == initialCoords, "idle UI should remain stable")
+
+    local initialBanner = label:GetText()
+    level = 60
+    tick()
+    assert(label:GetText() ~= initialBanner, "player level changes must update zone coloring")
+    assert(zoneCalls == 0, "a player level change must not recalculate the zone under the pointer")
+
+    playerX = 0.43
+    tick()
+    assert(markerCalls == 1 and readCoords():find("43.0, 45.0", 1, true), "moving must update the player marker and coordinates")
+
+    normalizedCursorX = 0.56
+    tick()
+    assert(zoneCalls == 1 and label:GetText():find("Telemetry East", 1, true)
+        and readCoords():find("56.0, 50.0", 1, true), "cursor movement must update zone and coordinates")
+
+    -- Native metadata can arrive after opening even with a stationary cursor.
+    reverseZones = true
+    tick(2)
+    assert(zoneCalls == 2 and label:GetText():find("Telemetry West", 1, true),
+        "stationary zone metadata should be refreshed periodically")
+
+    normalizedCursorX = nil
+    local centerX = viewer:GetViewCenter()
+    tick()
+    local centerZone = centerX < 0.5 and "Telemetry East" or "Telemetry West"
+    assert(zoneCalls == 3 and not readCoords() and label:GetText():find(centerZone, 1, true),
+        "leaving the viewport must replace cursor coordinates with the camera-center zone")
+
+    C_Map.GetBestMapForUnit, C_Map.GetPlayerMapPosition, C_Map.GetWorldPosFromMapPos = bestMap, playerPos, worldPos
+    C_Map.GetMapPosFromWorldPos, C_Map.GetMapInfoAtPosition, C_Map.GetMapInfo = mapPos, mapAtPos, mapInfo
+    viewer.GetCursorMapPoint, UnitLevel, viewer.SetMarker = cursorPoint, playerLevel, setMarker
+end
+
 local kalimdorTitle = selector:GetText()
 local overviewSpan = viewer:GetViewSpan()
 assert(overviewSpan > 10, "expected a continent overview")

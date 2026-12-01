@@ -12,6 +12,12 @@ if arg[1] then
     local near = assert(packed.GetObjectModel(offset + 14))
     assert(near.faceCount == 5 and near.blendModes[1] == "ALPHAKEY")
     assert(packed.GetObjectModel(offset + 77) == nil)
+    local inspected = {}
+    packed.VisitObjectMaterials(offset + 14, true, function(fileID, opaque)
+        assert(not opaque, "packed cutout blending must take precedence over the building default")
+        inspected[#inspected + 1] = fileID
+    end)
+    assert(inspected[1] == near.textureIDs[1] and #inspected == 1)
 end
 
 local function ushort(n)
@@ -45,6 +51,62 @@ local function fixture(id, faces, radius, kind)
 end
 
 assert(loadfile(arg[2] or "WorldTerrain/SceneObjects.lua"))("WorldTerrain", ns)
+do
+    fixture(40, 2)
+    fixture(41, 2)
+    fixture(42, 2)
+    fixture(43, 2)
+    fixture(offset + 40, 3)
+    ns.objectModels[42].radius = 0.25
+    ns.objectTiles.Fixture[0] = placement(40, 120) .. placement(42, 120)
+    ns.objectTiles.Fixture[1] = placement(41, 0)
+    ns.objectTiles.Fixture[6] = placement(43, 120)
+    local view = {
+        span = 0.65, scale = 1000, halfWidth = 440, halfHeight = 265,
+    }
+    local nearby = { candidates = {}, candidatePool = {}, points = {} }
+    local function projectOpening(_, x, y, height)
+        local screenY = x >= 1 and 570 or view.halfHeight - y * view.scale + 130 + height
+        return view.halfWidth + (x - 0.62) * view.scale, screenY, -y
+    end
+    local drawn = {}
+    ns.AppendScenery(nearby, "Fixture", view, 0, 0, 2, 1, false, 20, projectOpening,
+        function(count, _, _, _, _, id)
+            drawn[id] = true
+            return count + 1
+        end, nil, true)
+    assert(reads[41] and not drawn[41], "the nearby offscreen placement must be ranked but not drawn")
+    reads = {}
+    local inspected = {}
+    ns.VisitObjectMaterials = function(id, opaque, visit)
+        assert(opaque, "the legacy building default must use opaque materials")
+        if models[id] then return visit(id, opaque) end
+    end
+    local function collect(id, opaque)
+        assert(opaque)
+        inspected[id] = true
+    end
+    ns.VisitNearbySceneryMaterials(nearby, "Fixture", view, true, collect)
+    assert(inspected[40] and inspected[offset + 40] and inspected[41],
+        "opening should prepare both model qualities and ranked scenery outside the first view")
+    assert(not inspected[42] and not inspected[43] and not reads[40] and not reads[41],
+        "opening should skip tiny and distant placements without decoding geometry")
+    local calls = 0
+    ns.VisitNearbySceneryMaterials(nearby, "Fixture", view, true, function()
+        calls = calls + 1
+        return false
+    end)
+    assert(calls == 1, "scenery preparation must honor a full texture queue")
+    ns.VisitNearbySceneryMaterials(nearby, "Other", view, true, function()
+        error("a region change must not queue stale scenery textures")
+    end)
+    ns.AppendScenery(nearby, "Fixture", view, 0, 0, 2, 1, false, 0, projectOpening,
+        function(count) return count + 1 end, nil, true)
+    ns.VisitNearbySceneryMaterials(nearby, "Fixture", view, true, function()
+        error("a disabled scenery draw must not queue stale textures")
+    end)
+    ns.objectTiles.Fixture = {}
+end
 local scene = { candidates = {}, candidatePool = {}, points = {} }
 local township = {}
 for id = 1, 6 do
@@ -195,4 +257,90 @@ assert(total == 2 and reads[offset + 1] and drawn[1] == 2, "missing near payload
 ns.objectModels[offset + 1] = nil
 drawn, total = draw(1, 0.5, false, 12)
 assert(total == 2 and not reads[offset + 1], "legacy single-LOD dataset")
+
+-- An oversized placement can pass the center/radius test while all its
+-- triangles sit outside the viewport. It must avoid material/lighting work.
+do
+    local id = 123
+    fixture(id, 4, 30)
+    ns.objectTiles.Fixture[0] = placement(id, 120)
+    local function drawAtRightEdge(offset)
+        return ns.AppendScenery(scene, "Fixture", camera, 0, 0, 1, 1, false, 12,
+            function(view, x, y, z)
+                local sx, sy, depth = project(view, x, y, z)
+                return sx + view.halfWidth + offset, sy, depth
+            end,
+            function(count)
+                return count + 1
+            end)
+    end
+    assert(drawAtRightEdge(30) == 0 and reads[id], "offscreen triangles must not reach the draw callback")
+    assert(drawAtRightEdge(-10) == 4, "triangles crossing the viewport edge must be retained")
+end
+
+-- A close view can reuse the packed records that may enter its field of
+-- view at any heading. The current heading must still choose what to draw.
+do
+    local pivot, entering, distant = 120, 173, 420
+    local yardsPerTile = 1600 / 3
+    local minPitch = math.rad(18)
+    local orbit = {
+        x = pivot / yardsPerTile, y = pivot / yardsPerTile, height = 0,
+        yaw = math.pi / 2, pitch = math.rad(62), span = 0.2,
+        scale = 4400, halfWidth = 440, halfHeight = 80,
+    }
+    local orbitScene = { candidates = {}, candidatePool = {}, points = {} }
+    fixture(201, 2, 8)
+    fixture(202, 2, 8)
+    fixture(203, 2, 8)
+    ns.objectTiles.Fixture[0] = placement(201, pivot) .. placement(202, entering) .. placement(203, distant)
+
+    local projectedDistant
+    local function projectOrbit(view, x, y, height)
+        if x == distant / yardsPerTile and y == pivot / yardsPerTile and height == 0 then
+            projectedDistant = projectedDistant + 1
+        end
+        local dx, dy = x - view.x, y - view.y
+        local right = dx * math.cos(view.yaw) + dy * math.sin(view.yaw)
+        local forward = dx * math.sin(view.yaw) - dy * math.cos(view.yaw)
+        local up = forward * math.sin(view.pitch) + (height - view.height) / yardsPerTile * math.cos(view.pitch)
+        return view.halfWidth + right * view.scale, view.halfHeight + up * view.scale, forward
+    end
+
+    local function drawOrbit()
+        projectedDistant = 0
+        local visible = {}
+        ns.AppendScenery(orbitScene, "Fixture", orbit, 0, 0, 1, 1, false, 12, projectOrbit,
+            function(count, _, _, _, _, id)
+                visible[id] = true
+                return count + 1
+            end, nil, false, minPitch)
+        return visible
+    end
+
+    local visible = drawOrbit()
+    assert(visible[201] and not visible[202] and not visible[203])
+    orbit.yaw = 0
+    visible = drawOrbit()
+    assert(visible[201] and visible[202] and not visible[203], "turning must consider newly visible objects")
+    assert(projectedDistant == 0, "turning nearby should not reproject objects outside every heading")
+    orbit.x, orbit.pitch = distant / yardsPerTile, minPitch
+    visible = drawOrbit()
+    assert(visible[203] and not visible[201], "changing the orbit center must discard stale bounds")
+    ns.objectTiles.Fixture[0] = placement(201, distant)
+    visible = drawOrbit()
+    assert(visible[201] and not visible[203], "replacement placement data must invalidate the tile list")
+
+    orbit.x, orbit.yaw, orbit.pitch = pivot / yardsPerTile, math.pi / 2, math.rad(62)
+    ns.objectTiles.Fixture[0] = placement(202, 149)
+    assert(not drawOrbit()[202])
+    orbit.pitch = minPitch
+    assert(drawOrbit()[202], "the orbit list must cover the reach at the lowest pitch")
+
+    orbit.yaw, orbit.pitch = 0, math.rad(62)
+    ns.objectTiles.Fixture[0] = string.rep(placement(202, pivot + 5), 2050) .. placement(201, pivot)
+    assert(drawOrbit()[201])
+    assert(drawOrbit()[201], "an oversized list must fall back to the full packed tile")
+end
+
 print("Scene near-detail budget and baseline fallback checks passed")

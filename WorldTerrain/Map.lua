@@ -3,6 +3,8 @@ local _, addon = ...
 local SPAN_YARDS = 64 * 1600 / 3
 local ORIGIN_YARDS = SPAN_YARDS / 2
 local PLAYER_REFRESH_SECONDS = 0.25
+local TELEMETRY_REFRESH_SECONDS = 0.12
+local TELEMETRY_RECHECK_SECONDS = 2
 local LABEL_LIMIT = 9
 
 local locale = GetLocale()
@@ -427,20 +429,26 @@ local function isWorldOverview(mapID)
     return info and mapType and plain(info.mapType) and info.mapType == mapType.World
 end
 
-local function playerPosition(regions)
+local function readPlayerMapPosition()
     if combatLocked() or not C_Map or not C_Map.GetBestMapForUnit or not C_Map.GetPlayerMapPosition then
         return
     end
     local mapID = C_Map.GetBestMapForUnit("player")
-    if not isNumber(mapID) then
+    if isNumber(mapID) then
+        return mapID, C_Map.GetPlayerMapPosition(mapID, "player")
+    end
+end
+
+local function playerPosition(regions, mapID, position)
+    if not mapID then
         return
     end
     if usesWorldPosition(mapInfo(mapID)) then
-        return regionPosition(regions, mapID, C_Map.GetPlayerMapPosition(mapID, "player"))
+        return regionPosition(regions, mapID, position)
     end
     for _, region in ipairs(regions) do
         if region.uiMapID == mapID then
-            return regionPosition(regions, mapID, C_Map.GetPlayerMapPosition(mapID, "player"))
+            return regionPosition(regions, mapID, position)
         end
     end
 end
@@ -1057,6 +1065,7 @@ local function installOnMap(map, buttonAnchor, canvas)
     zoneBannerText:SetPoint("CENTER", zoneBanner, "CENTER", 0, 0)
     zoneBannerText:SetShadowColor(0, 0, 0, 1)
     zoneBannerText:SetShadowOffset(1, -1)
+    zoneBannerText:SetTextColor(1.00, 0.90, 0.62)
     zoneBanner:Hide()
 
     local function updateObjects()
@@ -1236,97 +1245,113 @@ local function installOnMap(map, buttonAnchor, canvas)
         return gridX * 100, gridY * 100
     end
 
-    local function updateTelemetry()
+    local hover = { age = 0 }
+    local lastCoordsText = ""
+    local lastBannerText
+    local function updateTelemetry(elapsed)
         if not activeRegion or not overlay:IsShown() then
             return
         end
         local ZoneInfo = addon.ZoneInfo
-        local parts = {}
+        local playerText
         if markedRegion and markedRegion == activeRegion and markedX and markedY then
             local px, py = playerMapX, playerMapY
             if not px then
                 px, py = markedX * 100, markedY * 100
             end
-            parts[#parts + 1] = text.playerCoord:format(px, py)
+            playerText = text.playerCoord:format(px, py)
         end
 
-        local hoverZoneID, hoverZoneName
         local gx, gy
         if viewer.GetCursorMapPoint then
             gx, gy = viewer:GetCursorMapPoint()
         end
-        if gx and gy then
-            if ZoneInfo then
-                hoverZoneID, hoverZoneName = ZoneInfo.FindZoneAtPoint(activeRegion, gx, gy, pinGridPosition)
+        local hasCursor = gx ~= nil and gy ~= nil
+        if not hasCursor and ZoneInfo and viewer.GetViewCenter then
+            gx, gy = viewer:GetViewCenter()
+        end
+        hover.age = hover.age + (elapsed or 0)
+        local recheck = hover.age >= TELEMETRY_RECHECK_SECONDS or hover.zoneInfo ~= ZoneInfo
+        -- Native map metadata can arrive after the initial lookup.
+        if recheck or hover.region ~= activeRegion or hover.x ~= gx or hover.y ~= gy
+            or hover.hasCursor ~= hasCursor then
+            hover.region, hover.zoneInfo = activeRegion, ZoneInfo
+            hover.x, hover.y, hover.hasCursor, hover.age = gx, gy, hasCursor, 0
+            hover.zoneID, hover.zoneName, hover.cursorText = nil, nil, nil
+            if ZoneInfo and gx and gy then
+                hover.zoneID, hover.zoneName = ZoneInfo.FindZoneAtPoint(activeRegion, gx, gy, pinGridPosition)
             end
-            local cx, cy = formatPointCoords(activeRegion, gx, gy, hoverZoneID)
-            if hoverZoneName and hoverZoneName ~= "" then
-                parts[#parts + 1] = text.cursorZoneCoord:format(cx, cy, hoverZoneName)
-            else
-                parts[#parts + 1] = text.cursorCoord:format(cx, cy)
-            end
-        elseif ZoneInfo and viewer.GetViewCenter then
-            local vx, vy = viewer:GetViewCenter()
-            if vx and vy then
-                hoverZoneID, hoverZoneName = ZoneInfo.FindZoneAtPoint(activeRegion, vx, vy, pinGridPosition)
+            if hasCursor then
+                local cx, cy = formatPointCoords(activeRegion, gx, gy, hover.zoneID)
+                if hover.zoneName and hover.zoneName ~= "" then
+                    hover.cursorText = text.cursorZoneCoord:format(cx, cy, hover.zoneName)
+                else
+                    hover.cursorText = text.cursorCoord:format(cx, cy)
+                end
             end
         end
 
-        coordsText:SetText(table.concat(parts, "   |   "))
+        local coords = playerText and hover.cursorText and (playerText .. "   |   " .. hover.cursorText)
+            or playerText or hover.cursorText or ""
+        if coords ~= lastCoordsText then
+            coordsText:SetText(coords)
+            lastCoordsText = coords
+        end
 
-        if hoverZoneID and ZoneInfo then
-            local info = mapInfo(hoverZoneID)
+        local level = hover.zoneID and ZoneInfo.GetPlayerLevel()
+        if recheck or hover.zoneID ~= hover.bannerZoneID or hover.zoneName ~= hover.bannerZoneName
+            or level ~= hover.bannerLevel then
+            hover.bannerZoneID, hover.bannerZoneName, hover.bannerLevel = hover.zoneID, hover.zoneName, level
+            hover.banner = nil
+            local info = mapInfo(hover.zoneID)
             local label = (info and plain(info.name) and type(info.name) == "string" and info.name ~= "" and info.name)
-                or hoverZoneName
-            if label and label ~= "" then
-                local meta = ZoneInfo.GetZoneMeta(hoverZoneID)
-                local bannerLabel = label
-                local r, g, b = 1.00, 0.90, 0.62
+                or hover.zoneName
+            if hover.zoneID and label and label ~= "" then
+                local meta = ZoneInfo.GetZoneMeta(hover.zoneID)
+                hover.banner = label
                 if meta and not meta.city and meta.min and meta.max then
-                    local lstr, lr, lg, lb = ZoneInfo.FormatLevelRange(meta.min, meta.max, ZoneInfo.GetPlayerLevel())
+                    local lstr, lr, lg, lb = ZoneInfo.FormatLevelRange(meta.min, meta.max, level)
                     if lstr then
                         local hex = ("|cff%02x%02x%02x"):format(math.floor(lr * 255 + 0.5), math.floor(lg * 255 + 0.5), math.floor(lb * 255 + 0.5))
-                        bannerLabel = label .. " " .. hex .. "(" .. lstr .. ")|r"
+                        hover.banner = label .. " " .. hex .. "(" .. lstr .. ")|r"
                     end
                 end
-                zoneBannerText:SetText(bannerLabel)
-                zoneBannerText:SetTextColor(r, g, b)
+            end
+        end
+        if hover.banner ~= lastBannerText then
+            if hover.banner then
+                zoneBannerText:SetText(hover.banner)
                 zoneBanner:SetWidth(math.max(120, (zoneBannerText:GetStringWidth() or 120) + 24))
                 zoneBanner:Show()
             else
                 zoneBanner:Hide()
             end
-        else
-            zoneBanner:Hide()
+            lastBannerText = hover.banner
         end
 
         if zoneCard then
             local cardEnabled = not addon.IsPinLayerEnabled or addon.IsPinLayerEnabled("zoneCard")
-            if cardEnabled and hoverZoneID then
-                zoneCard:SetZone(activeRegion, hoverZoneID, pinGridPosition)
+            if cardEnabled and hover.zoneID then
+                zoneCard:SetZone(activeRegion, hover.zoneID, pinGridPosition)
             elseif not cardEnabled then
                 zoneCard:Clear()
             end
         end
     end
 
+    local locateEnabled
     local function updateMarker()
-        local region, x, y = playerPosition(regions)
+        local mapID, position = readPlayerMapPosition()
+        local region, x, y = playerPosition(regions, mapID, position)
         local facing = GetPlayerFacing and GetPlayerFacing()
         if not isNumber(facing) then
             facing = nil
         end
         playerMapX, playerMapY = nil, nil
-        if not combatLocked() and C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition then
-            local pMap = C_Map.GetBestMapForUnit("player")
-            if isNumber(pMap) then
-                local pos = C_Map.GetPlayerMapPosition(pMap, "player")
-                if plain(pos) and pos and pos.GetXY then
-                    local px, py = pos:GetXY()
-                    if isNumber(px) and isNumber(py) then
-                        playerMapX, playerMapY = px * 100, py * 100
-                    end
-                end
+        if plain(position) and position and position.GetXY then
+            local px, py = position:GetXY()
+            if isNumber(px) and isNumber(py) then
+                playerMapX, playerMapY = px * 100, py * 100
             end
         end
         if region ~= markedRegion or x ~= markedX or y ~= markedY or facing ~= markedFacing then
@@ -1337,7 +1362,11 @@ local function installOnMap(map, buttonAnchor, canvas)
                 viewer:SetMarker()
             end
         end
-        locate:SetEnabled(region ~= nil)
+        local enabled = region ~= nil
+        if enabled ~= locateEnabled then
+            locate:SetEnabled(enabled)
+            locateEnabled = enabled
+        end
     end
 
     local function showRegion(region, x, y, span)
@@ -1373,7 +1402,7 @@ local function installOnMap(map, buttonAnchor, canvas)
             showRegion(region, x, y, span)
         elseif defaultRegion then
             if opening or not activeRegion then
-                showRegion(playerPosition(regions) or activeRegion or defaultRegion)
+                showRegion(playerPosition(regions, readPlayerMapPosition()) or activeRegion or defaultRegion)
             end
             local message = isWorldOverview(lastMapID) and text.world or text.missing
             status:SetText(message:format(activeRegion.title))
@@ -1402,6 +1431,7 @@ local function installOnMap(map, buttonAnchor, canvas)
             zoneCard:Clear()
         end
         zoneBanner:Hide()
+        hover.region, lastBannerText = nil, nil
         if pinLayer then
             pinLayer:Clear()
         end
@@ -1476,7 +1506,7 @@ local function installOnMap(map, buttonAnchor, canvas)
         viewer:ResetView()
     end)
     locate:SetScript("OnClick", function()
-        local region, x, y = playerPosition(regions)
+        local region, x, y = playerPosition(regions, readPlayerMapPosition())
         if region then
             markedRegion, markedX, markedY = region, x, y
             showRegion(region, x, y, 4)
@@ -1493,9 +1523,9 @@ local function installOnMap(map, buttonAnchor, canvas)
             updateMarker()
         end
         hoverElapsed = hoverElapsed + elapsed
-        if hoverElapsed >= 0.12 then
+        if hoverElapsed >= TELEMETRY_REFRESH_SECONDS then
+            updateTelemetry(hoverElapsed)
             hoverElapsed = 0
-            updateTelemetry()
         end
     end)
     overlay:SetScript("OnSizeChanged", function(_, width)

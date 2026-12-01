@@ -69,6 +69,7 @@ function methods:SetGradient(orientation, left, right)
     self.color = { mean, mean, mean, (2 * left.a + right.a) / 3 }
 end
 function methods:SetTexture(file, horizontal, vertical, filter)
+    assert(file == nil or type(file) == "string" or type(file) == "number", "invalid texture asset")
     if file == 890103 and filter == "TRILINEAR" then
         error("Filter unavailable in this fixture")
     end
@@ -84,6 +85,7 @@ function methods:SetTexture(file, horizontal, vertical, filter)
     self.textureLoads = (self.textureLoads or 0) + 1
     return file ~= 999
 end
+function methods:SetBlockingLoadsRequested(blocking) self.blocking = blocking end
 function methods:SetTexCoord(...) self.uv = { ... } end
 function methods:SetBlendMode(mode) self.blendMode = mode end
 function methods:SetText(value) self.text = value end
@@ -174,9 +176,9 @@ local function getFaces(subject)
     return faces
 end
 
-local function terrainTextures()
+local function terrainTextures(subject)
     local textures = {}
-    for _, child in ipairs(viewer.children) do
+    for _, child in ipairs((subject or viewer).children) do
         for _, texture in ipairs(child.textures) do
             if texture.visible and #texture.vertices == 4 and texture.width == 1 then
                 textures[#textures + 1] = texture
@@ -188,6 +190,82 @@ end
 
 local function geometry()
     return table.concat(getFaces(), "\n")
+end
+
+do
+    -- The mock scenery supplies distinct depths that share an ordering band,
+    -- plus exact ties, while all its triangles overlap on the screen.
+    local originalAppend, originalSort = ns.AppendScenery, table.sort
+    local originalPaint = ns.ApplyPaintedCartography
+    local faceCount, numericPasses, distantDepth = 140, 0, false
+    local fullSorts = 0
+    local firstFile = 800000
+    function ns.AppendScenery(_, _, camera, _, _, _, _, _, _, _, putFace)
+        local count = 0
+        for index = 1, faceCount do
+            local forward = 1
+            if index == 2 then forward = forward + 2 ^ -36 end
+            if index == 3 and distantDepth then forward = 2 ^ 17 end
+            local function vertex(x, y)
+                return { x = x, y = y, u = 0, v = 0, height = camera.height, forward = forward }
+            end
+            count = putFace(count, vertex(430, 255), vertex(450, 255), vertex(440, 275),
+                firstFile + index, 0xffffff, 1, "DISABLE")
+        end
+        return count
+    end
+    function table.sort(values, compare)
+        if type(values[1]) == "number" and compare == nil then
+            numericPasses = numericPasses + 1
+        elseif type(values[1]) == "table" and values[1].depth and #values > faceCount then
+            fullSorts = fullSorts + 1
+        end
+        return originalSort(values, compare)
+    end
+    local subject = ns.CreateViewer(CreateFrame("Frame"))
+    assert(subject:SetTerrain("flat", centerX, centerY, 1))
+    local function drawSceneryOrder()
+        subject.scripts.OnUpdate(subject, 1 / 20)
+        local order = {}
+        for _, texture in ipairs(terrainTextures(subject)) do
+            if texture.file and texture.file > firstFile then
+                order[#order + 1] = texture.file - firstFile
+            end
+        end
+        assert(#order == faceCount, "depth ordering must retain exactly the active scenery faces")
+        return order
+    end
+    local order = drawSceneryOrder()
+    assert(order[1] == 2 and order[2] == 1, "nearby depths must keep their exact far-to-near order")
+    for index = 3, faceCount do
+        assert(order[index] == index, "exact-depth ties must retain the face order")
+    end
+    assert(numericPasses == 1, "dense scenes must sort numeric depth bands")
+
+    faceCount = 120
+    subject:Redraw()
+    order = drawSceneryOrder()
+    assert(numericPasses == 2 and order[120] == 120, "a smaller redraw must discard stale depth keys")
+
+    distantDepth = true
+    subject:Redraw()
+    order = drawSceneryOrder()
+    assert(numericPasses == 2 and order[1] == 3 and order[2] == 2 and order[3] == 1,
+        "depths outside the packed range must retain the exact fallback order")
+    assert(fullSorts == 1)
+
+    distantDepth = false
+    ns.ApplyPaintedCartography = function(state, _, count)
+        local a, b = state.faces[1], state.faces[2]
+        b.depth, b.index = a.depth, a.index
+        return count, false
+    end
+    subject:SetMapStyle("painted")
+    drawSceneryOrder()
+    assert(numericPasses == 3 and fullSorts == 2,
+        "identical depth and rank must use the original full-array tie ordering")
+    ns.AppendScenery, table.sort = originalAppend, originalSort
+    ns.ApplyPaintedCartography = originalPaint
 end
 
 assert(viewer:SetTerrain("flat", centerX, centerY, 1))
@@ -526,6 +604,134 @@ C_Timer = {
         scheduledRelease = callback
     end,
 }
+do
+    local edgeKey = 21 * 64 + 16
+    local hiddenKey = 19 * 64 + 14
+    ns.terrain.orbitResidency = {
+        tiles = { [tileKey] = tiled, [edgeKey] = tiled, [hiddenKey] = tiled },
+        textures = { [tileKey] = 12345, [edgeKey] = 12346, [hiddenKey] = 12348 },
+    }
+    local subject = ns.CreateViewer(CreateFrame("Frame"))
+    local function draw()
+        subject.scripts.OnUpdate(subject, 1 / 20)
+    end
+    local function drawn(id)
+        for _, texture in ipairs(terrainTextures(subject)) do
+            if texture.file == id then return true end
+        end
+    end
+    local function retained(id)
+        for _, texture in ipairs(subject.textures) do
+            if texture.file == id and not texture.visible then return texture end
+        end
+    end
+    assert(subject:SetTerrain("orbitResidency", centerX, centerY, 3.2))
+    draw()
+    assert(drawn(12346) and retained(12346), "opening the view should retain assets used by visible terrain")
+    assert(not drawn(12348), "fixture must hide the north tile at the opening angle")
+    draw()
+    assert(retained(12348) and retained(12348).blocking == false,
+        "a tile hidden at opening should be requested in the background before it enters the view")
+    subject:Rotate(math.pi / 2, 0)
+    draw()
+    assert(drawn(12348) and retained(12348), "first turn should reuse the warm north tile")
+    assert(not drawn(12346) and retained(12346), "an asset that leaves the viewport should stay bound during orbit")
+    subject:Hide()
+    subject.scripts.OnHide()
+    local firstClose = scheduledRelease
+    subject:Show()
+    subject.scripts.OnShow()
+    assert(retained(12346), "quickly reopening the same map should preserve the warm assets")
+    subject:Hide()
+    subject.scripts.OnHide()
+    firstClose()
+    assert(retained(12346), "the previous close timer must not evict the current warm view")
+    subject:Show()
+    subject.scripts.OnShow()
+    subject:Rotate(-math.pi / 2, 0)
+    draw()
+    assert(drawn(12346) and retained(12346), "returning to the first angle should restore warm tiles")
+    assert(subject:SetTerrain("textured", centerX, centerY, 3.2))
+    draw()
+    assert(not drawn(12346) and not retained(12346) and not retained(12348),
+        "switching regions should release the old warm assets")
+    assert(subject:SetTerrain("orbitResidency", centerX, centerY, 3.2))
+    draw()
+    assert(drawn(12346) and retained(12346), "switching back should prepare the new view")
+    subject:Hide()
+    subject.scripts.OnHide()
+    scheduledRelease()
+    assert(not retained(12346), "a long-hidden map should release its warm assets")
+end
+do
+    local tiles, textures = {}, {}
+    for y = 18, 46 do
+        for x = 18, 46 do
+            local key = y * 64 + x
+            tiles[key], textures[key] = tiled, 30000 + key
+        end
+    end
+    local sideID = textures[26 * 64 + 32]
+    ns.terrain.warmOverview = { tiles = tiles, textures = textures }
+    local subject = ns.CreateViewer(CreateFrame("Frame"))
+    local function draw()
+        subject.scripts.OnUpdate(subject, 1 / 60)
+    end
+    local function held()
+        local count, hasSide = 0, false
+        for _, texture in ipairs(subject.textures) do
+            if not texture.visible and texture.file and texture.file >= 30000 then
+                count = count + 1
+                hasSide = hasSide or texture.file == sideID
+            end
+        end
+        return count, hasSide
+    end
+    assert(subject:SetTerrain("warmOverview", 32.5 / 64, 32.5 / 64, 14))
+    draw()
+    assert(held() <= 12, "opening a wide view must spread background requests across updates")
+    for _, texture in ipairs(terrainTextures(subject)) do
+        assert(texture.file ~= sideID, "fixture side tile should be offscreen when the map opens")
+    end
+    local initial = held()
+    subject:Hide()
+    subject.scripts.OnHide()
+    draw()
+    assert(held() == initial, "a hidden map must pause its outstanding requests")
+    subject:Show()
+    subject.scripts.OnShow()
+    for _ = 1, 20 do
+        local previous = held()
+        draw()
+        assert(held() - previous <= 12, "terrain preloading must have a fixed per-update limit")
+    end
+    local count, hasSide = held()
+    assert(count == 128 and hasSide,
+        "a saturated wide view must keep an offscreen tile ahead of an already visible slice")
+    subject:SetViewMode("2d")
+    draw()
+    assert(held() == 0, "a 2D view must release the 3D texture scope")
+end
+do
+    local center, distant = 32 * 64 + 32, 22 * 64 + 32
+    ns.terrain.warmResize = {
+        tiles = { [center] = tiled, [distant] = tiled },
+        textures = { [center] = 43210, [distant] = 43211 },
+    }
+    local subject = ns.CreateViewer(CreateFrame("Frame"))
+    local function warmDistant()
+        for _, texture in ipairs(subject.textures) do
+            if not texture.visible and texture.file == 43211 then return true end
+        end
+    end
+    assert(subject:SetTerrain("warmResize", 32.5 / 64, 32.5 / 64, 14))
+    subject.scripts.OnUpdate(subject, 1 / 20)
+    assert(not warmDistant(), "fixture distant tile must be outside the original turn's scope")
+    subject:SetSize(880, 880)
+    subject.scripts.OnSizeChanged()
+    subject.scripts.OnUpdate(subject, 1 / 20)
+    assert(warmDistant(), "a substantially taller view must prepare additional terrain")
+end
 viewer:Hide()
 viewer.scripts.OnHide(viewer)
 viewer:Show()
@@ -581,6 +787,21 @@ assert(primary.blendMode == "DISABLE" and primary.color[4] == 1 and secondary.co
     "primary terrain material should ignore the native specular channel and leave a meaningful second layer")
 assert(original.color[4] >= 0.70 and original.color[4] < 0.98,
     "material mix must leave a visible contribution from the original map")
+
+do
+    mouseButton = "LeftButton"
+    viewer.scripts.OnMouseDown(viewer, mouseButton)
+    mouseX = mouseX + 12
+    update()
+    local active = {}
+    for _, texture in ipairs(terrainTextures()) do
+        active[texture.file] = true
+    end
+    assert(active[12345] and active[890101] and active[890102],
+        "orbit must keep the original map and both detail materials visible")
+    viewer.scripts.OnMouseUp(viewer, mouseButton)
+    mouseButton = nil
+end
 
 ns.bundledTerrainMaterials = { [890201] = true, [890202] = true }
 ns.SampleTerrainDetail = function() return 890201, 890202, 0.35, 128, 128 end
@@ -766,6 +987,8 @@ do
         width = 780, tall = 450, radius = 325, pitch = 35, columns = 1, rows = 1, directions = 16 } }
     assert(loadfile("WorldTerrain/CityViews.lua"))("WorldTerrain", ns)
     local cityViewer = ns.CreateViewer(CreateFrame("Frame"))
+    local cityRedraws = 0
+    cityViewer.OnViewChanged = function() cityRedraws = cityRedraws + 1 end
     local function redraw() cityViewer.scripts.OnUpdate(cityViewer, 1 / 20) end
     assert(cityViewer:SetTerrain("sharedSlope", 15 / 64, 21.5 / 64, 1))
     cityViewer:Rotate(0.5, 0)
@@ -778,6 +1001,13 @@ do
 
     mouseX, mouseY, mouseButton = 440, 265, "LeftButton"
     cityViewer.scripts.OnMouseDown(cityViewer, "LeftButton")
+    mouseX = 441
+    cityViewer:Rotate(-0.008, 0)
+    local marker = cityViewer:GetAnnotationLayer().children[2]
+    cityViewer:SetMarker(14.85 / 64, centerY, 0)
+    redraw()
+    assert(cityRedraws == 1, "a sub-angle turn must not rebuild the same city view")
+    assert(marker.visible, "a skipped mesh redraw must still update the player marker")
     mouseX = 470
     cityViewer.scripts.OnUpdate(cityViewer, 1 / 20)
     local turning = cityViewer:GetCameraOrientation()
@@ -787,6 +1017,17 @@ do
     redraw()
     local released = cityViewer:GetCameraOrientation()
     assert(math.abs(released) < 1e-6, "releasing must keep the rendered direction")
+    assert(cityRedraws == 2, "crossing a city angle must redraw once")
+    cityViewer:SetHighDetail(true)
+    redraw()
+    assert(cityRedraws == 3, "detail changes must redraw the same city angle")
+    cityViewer:SetSize(900, 550)
+    cityViewer.scripts.OnSizeChanged()
+    redraw()
+    assert(cityRedraws == 4, "resizing must redraw the same city angle")
+    cityViewer:Zoom(1.1)
+    redraw()
+    assert(cityRedraws == 5, "zoom must redraw the same city angle")
     cityViewer:SetViewMode("2d")
     redraw()
     assert(select(2, cityViewer:GetCameraOrientation()) == math.pi / 2, "city images must not affect the 2D view")
@@ -861,31 +1102,43 @@ viewer:SetHighDetail(true)
 assert(viewer:IsHighDetail() == true)
 update()
 assert(redraws > beforeHighRedraws, "enabling highDetail must schedule a terrain redraw")
--- Only a still, high-detail 3D view may use the larger scenery budget.
+-- Orbiting keeps the open view's detail, while panning can use the lighter budget.
 do
     local append, budget, dragging = ns.AppendScenery
     ns.AppendScenery = function(_, _, _, _, _, _, _, isDragging, limit)
         dragging, budget = isDragging, limit
         return 0
     end
-    local down = IsMouseButtonDown
     viewer:SetHighDetail(false)
     update()
     assert(budget and budget <= 2400 and not dragging, "standard detail must keep its scenery budget")
     viewer:SetHighDetail(true)
     update()
-    assert(budget > 4600 and budget <= 8500 and not dragging, "a still 3D view must have room for a city")
-    IsMouseButtonDown = function() return true end
-    viewer.scripts.OnMouseDown(viewer, "LeftButton")
-    viewer:SetHighDetail(false)
-    viewer:SetHighDetail(true)
-    viewer.scripts.OnUpdate(viewer, 1)
-    assert(dragging and budget <= 2600, "dragging must keep the light scenery budget")
-    IsMouseButtonDown = function() return false end
-    viewer.scripts.OnMouseUp(viewer, "LeftButton")
-    IsMouseButtonDown = down
+    assert(budget > 4600 and budget <= 8500 and not dragging, "high detail should keep its full city budget")
+    local openBudget = budget
+    local openGeometry = geometry()
+    local beforeOrbit = redraws
+    mouseButton = "LeftButton"
+    viewer.scripts.OnMouseDown(viewer, mouseButton)
     update()
-    assert(not dragging and budget > 4600, "releasing the map must restore the detailed city")
+    assert(redraws == beforeOrbit, "pressing the orbit button must not redraw an unchanged camera")
+    mouseX = mouseX + 11
+    update()
+    assert(redraws == beforeOrbit + 1 and geometry() ~= openGeometry, "orbit must update the camera")
+    assert(not dragging and budget == openBudget, "orbiting must retain the open view's scenery budget")
+    viewer.scripts.OnMouseUp(viewer, mouseButton)
+    mouseButton = nil
+    update()
+    assert(redraws == beforeOrbit + 1, "orbit release must not redraw the same detailed view")
+
+    mouseButton = "RightButton"
+    viewer.scripts.OnMouseDown(viewer, mouseButton)
+    mouseX = mouseX + 11
+    update()
+    assert(dragging and budget <= 2600, "panning must keep the light scenery budget")
+    mouseButton = nil
+    update()
+    assert(not dragging and budget == openBudget, "panning release must restore the detailed city")
     ns.AppendScenery = append
 end
 viewer:SetViewMode("2d")
