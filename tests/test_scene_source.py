@@ -5,8 +5,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import numpy as np
-from scene_source import (_finest_exterior, _refine_landmarks, m2_mesh, placement_records, project_uvs, reduce_city_block,
-                          split_giant_wmo, wmo_mesh)
+from scene_source import (_finest_exterior, _refine_landmarks, is_vegetation_name, m2_mesh, m2_model_name,
+                          placement_records, project_uvs, reduce_city_block, split_giant_wmo, wmo_mesh)
 
 
 class SceneFormatTest(unittest.TestCase):
@@ -181,3 +181,25 @@ class SceneFormatTest(unittest.TestCase):
     def test_native_building_scale_flag(self):
         payload = struct.pack("<II6f6f4H", 498, 42, 100, 7, 122, 0, 90, 0, *([0]*6), 8,0,0,0)
         self.assertEqual(list(placement_records("MODF", payload))[0], (498,42,"wmo",100,7,122,0,90,0,1024))
+
+    def test_m2_model_name_reads_the_embedded_header_name(self):
+        raw = bytearray(64)
+        raw[:4] = b"MD20"
+        struct.pack_into("<II", raw, 8, 16, 40)
+        raw[40:56] = b"ElwynnTreeMid01\0"
+        model = b"MD21" + struct.pack("<I", len(raw)) + bytes(raw)
+        self.assertEqual(m2_model_name(model), "ElwynnTreeMid01")
+        self.assertEqual(m2_model_name(b"MD21" + struct.pack("<I", 4) + b"MD20"), "")
+        self.assertEqual(m2_model_name(b"junk"), "")
+
+    def test_vegetation_names_match_plants_but_not_lookalikes(self):
+        plants = ("ElwynnTreeMid01", "AshenvaleBush03", "stranglethorntree07", "BarrensShrub02", "DuskwoodFern01",
+                  "JunglePalm03", "JungleVines01", "TanarisCactus01", "FelwoodMushroom02", "Seaweed01",
+                  "WesternPlaguelandsFlower05", "Razorfen_Thorns01", "OakTree02", "Grass_Clump01")
+        others = ("StormwindStreetLamp01", "Street_Sign01", "StranglethornRuins01", "InfernalRock01",
+                  "DarnassusTreeHouse01", "TreeStump01", "BushLog01", "Napalm01", "CloakRack01", "RavineCrate02",
+                  "ElwynnFence03", "")
+        for name in plants:
+            self.assertTrue(is_vegetation_name(name), name)
+        for name in others:
+            self.assertFalse(is_vegetation_name(name), name)

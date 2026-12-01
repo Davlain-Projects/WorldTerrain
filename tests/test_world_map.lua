@@ -201,6 +201,9 @@ WorldTerrainReset:Click()
 update()
 assert(viewer:GetViewSpan() == overviewSpan, "reset did not restore the selected overview")
 
+local graphicsOptions = assert(WorldTerrainOptions, "graphics options button is missing")
+assert(graphicsOptions:IsVisible(), "graphics options button should be visible in toolbar")
+
 local search = assert(WorldTerrainSearch, "quick search box is missing")
 local searchClear = assert(WorldTerrainSearchClear, "search clear button is missing")
 assert(search:IsVisible(), "quick search box should be visible in toolbar")

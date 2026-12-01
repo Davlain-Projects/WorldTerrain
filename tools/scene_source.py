@@ -81,6 +81,49 @@ def project_uvs(old, uv, new):
     return np.clip(coords, -120, 120)
 
 
+def m2_model_name(data):
+    """Return the model name stored in the MD20 header, or "" if it is missing."""
+    try:
+        outer = {tag[::-1]: value for tag, value in chunks(data)}
+        header = bytes(outer.get("MD21", b""))
+        if header[:4] != b"MD20" or len(header) < 16:
+            return ""
+        length, offset = struct.unpack_from("<II", header, 8)
+        if length == 0 or offset + length > len(header):
+            return ""
+        return header[offset:offset + length].split(b"\0", 1)[0].decode("ascii", "replace")
+    except (KeyError, ValueError, struct.error):
+        return ""
+
+
+# Doodad names that mark trees, bushes and other plants. The addon can draw
+# them as cut stumps. Long stems are unambiguous anywhere in a name, which
+# also covers lowercase names such as "stranglethorntree07". Short stems must
+# be whole words of the CamelCase or separated name ("DuskwoodFern", not
+# "InfernalRock"). Any excluded stem marks an object that only looks related.
+VEGETATION_STEMS = ("tree", "bush", "shrub", "cactus", "mushroom", "toadstool", "kelp", "seaweed", "sapling",
+                    "bramble", "foliage", "bamboo", "tumbleweed", "flower", "frond", "cattail", "willow", "birch",
+                    "canopy", "lilypad", "thornbush")
+VEGETATION_WORDS = frozenset(("fern", "ferns", "palm", "palms", "pine", "pines", "oak", "oaks", "vine", "vines",
+                              "ivy", "grass", "reed", "reeds", "lily", "leaf", "leaves", "plant", "plants", "weed",
+                              "weeds", "thorn", "thorns", "hedge", "hedges", "shroom", "shrooms"))
+NOT_VEGETATION_STEMS = ("street", "stump", "log", "house", "hut", "fence", "lamp", "sign", "statue", "cart",
+                        "crate", "barrel", "bridge", "boulder", "rock", "skull", "bone", "corpse", "banner", "torch",
+                        "planter", "basket", "web", "ruin")
+
+
+def _name_words(name):
+    spaced = "".join(" " + c if c.isupper() and i and name[i - 1].islower() else c for i, c in enumerate(name))
+    return {word for word in "".join(c if c.isalpha() else " " for c in spaced.lower()).split()}
+
+
+def is_vegetation_name(name):
+    lowered = (name or "").lower()
+    if not lowered or any(stem in lowered for stem in NOT_VEGETATION_STEMS):
+        return False
+    return any(stem in lowered for stem in VEGETATION_STEMS) or not VEGETATION_WORDS.isdisjoint(_name_words(name))
+
+
 def m2_mesh(data, read):
     # MD21 is a forward FourCC container with an embedded MD20 header.
     outer = {tag[::-1]: value for tag, value in chunks(data)}
@@ -566,15 +609,22 @@ def convert(args, read):
                 continue
             try:
                 parser = wmo_mesh if kind == "wmo" else m2_mesh
-                raw = parser(read(file_id), read)
+                data = read(file_id)
+                raw = parser(data, read)
                 result = reduce_mesh(raw, kind, tint)
                 if result is None:
                     print(f"empty {kind} {file_id}", flush=True)
                     continue
+                # Props carry a vegetation tag for the optional stump view.
+                vegetation = np.asarray(is_vegetation_name(m2_model_name(data))) if kind == "m2" else None
+                if vegetation is not None:
+                    result["vegetation"] = vegetation
                 save_model(path, result)
                 if near_path is not None:
                     detailed = reduce_mesh(raw, kind, tint, near=True)
                     if detailed is not None:
+                        if vegetation is not None:
+                            detailed["vegetation"] = vegetation
                         save_model(near_path, detailed)
             except (KeyError, OSError, ValueError, IndexError, struct.error) as error:
                 print(f"unavailable {kind} {file_id}: {error}", flush=True)

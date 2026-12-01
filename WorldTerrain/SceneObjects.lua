@@ -30,6 +30,81 @@ local min, max, floor, abs = math.min, math.max, math.floor, math.abs
 local cos, sin, sqrt = math.cos, math.sin, math.sqrt
 local byte, sub = string.byte, string.sub
 
+-- Graphics options. "high" is the tuned default; the other presets scale the
+-- ranked object list here and the scenery face budget in Viewer.lua, which
+-- still clamps every draw to its own face caps.
+local AMOUNT_FACTORS = { low = 0.4, medium = 0.7, high = 1, ultra = 1.5 }
+local MIN_CANDIDATES = 8
+
+function ns.SceneryAmountFactor(amount)
+    return AMOUNT_FACTORS[amount] or 1
+end
+
+-- Optional cut stumps for vegetation: a short six-sided bark prism with a
+-- lighter cut top. One unit is the stump radius, in yards once placed.
+local STUMP_SIDES = 6
+local STUMP_SINK, STUMP_TOP = 0.35, 1.1
+local STUMP_RADIUS_SHARE = 0.12
+local STUMP_MIN_RADIUS, STUMP_MAX_RADIUS = 0.35, 2.5
+local STUMP_BARK, STUMP_CUT = 0x5B4330, 0xB89668
+-- No rotation: a stump stays upright whatever the tree's tilt was.
+local STUMP_RECORD = string.rep("\0", 18)
+
+local function buildStump()
+    local vertices, faces, materials = {}, {}, {}
+    for side = 0, STUMP_SIDES - 1 do
+        local angle = (side + 0.5) * 2 * math.pi / STUMP_SIDES
+        local x, y = cos(angle), sin(angle)
+        vertices[#vertices + 1], vertices[#vertices + 2], vertices[#vertices + 3] = x, y, -STUMP_SINK
+        vertices[#vertices + 1], vertices[#vertices + 2], vertices[#vertices + 3] = x, y, STUMP_TOP
+    end
+    local function face(a, b, c, material)
+        faces[#faces + 1], faces[#faces + 2], faces[#faces + 3] = a, b, c
+        materials[#materials + 1] = string.char(material)
+    end
+    for side = 0, STUMP_SIDES - 1 do
+        local nextSide = (side + 1) % STUMP_SIDES
+        local bottom, top = side * 2 + 1, side * 2 + 2
+        local nextBottom, nextTop = nextSide * 2 + 1, nextSide * 2 + 2
+        face(bottom, nextBottom, nextTop, 1)
+        face(bottom, nextTop, top, 1)
+    end
+    for side = 1, STUMP_SIDES - 2 do
+        face(2, side * 2 + 2, side * 2 + 4, 2)
+    end
+    return {
+        kind = "m2", radius = 1, vertexCount = #vertices / 3, faceCount = #faces / 3, materialCount = 2,
+        vertices = vertices, faces = faces, materials = table.concat(materials),
+        colors = { STUMP_BARK, STUMP_CUT }, blendModes = { "DISABLE", "DISABLE" },
+    }
+end
+local STUMP_MODEL = buildStump()
+ns.STUMP_FACES = STUMP_MODEL.faceCount
+
+-- Generated data from tools/pack_objects.py tags vegetation by model name.
+-- Older data has no tags, so fall back to models whose packed faces are
+-- mostly cutout foliage (SceneData.lua). Results are cached per model.
+local vegetationCache, vegetationModels = {}, nil
+local function isVegetation(id)
+    local models = ns.objectModels
+    if vegetationModels ~= models or vegetationCache.tagged ~= ns.objectVegetationTagged then
+        vegetationCache, vegetationModels = { tagged = ns.objectVegetationTagged }, models
+    end
+    local cached = vegetationCache[id]
+    if cached ~= nil then return cached end
+    local info = models and models[id]
+    local result = false
+    if info and info.kind == "m2" then
+        if ns.objectVegetationTagged then
+            result = info.vegetation == true
+        elseif ns.HasCutoutFoliage then
+            result = ns.HasCutoutFoliage(id) == true
+        end
+    end
+    vegetationCache[id] = result
+    return result
+end
+
 local function signed16(value)
     return value < 32768 and value or value - 65536
 end
@@ -94,7 +169,11 @@ local function insideOrbit(cache, x, y, height, radius)
     return dx * dx + dy * dy <= right * right + forward * forward + 1e-8
 end
 
-local function scanPlacements(scene, camera, left, top, right, bottom, tiles, limit, project, highDetail, minimumPitch)
+local function scanPlacements(scene, camera, left, top, right, bottom, tiles, limit, project, highDetail, minimumPitch, byValue)
+    -- Value priority (default) favors buildings that show more per face.
+    -- Distance priority keeps the earlier distance-first ranking.
+    local buildingWeight = (highDetail and byValue) and 4 or 2
+    local minimumValue = byValue and MIN_VALUE or 1
     local propSpan = highDetail and 5.5 or PROP_SPAN
     local drawProps = camera.span <= propSpan
     local minBuildingRadius = highDetail and 4 or 6
@@ -157,11 +236,11 @@ local function scanPlacements(scene, camera, left, top, right, bottom, tiles, li
                                 local distance = (dx / camera.halfWidth) ^ 2 + (dy / camera.halfHeight) ^ 2
                                 -- Keep buildings near the camera target ahead
                                 -- of distant meshes with oversized bounds.
-                                local score = min(radius, relevanceLimit) * (isBuilding and (highDetail and 4 or 2) or 1)
+                                local score = min(radius, relevanceLimit) * (isBuilding and buildingWeight or 1)
                                     / (1 + 5 * distance)
                                 if highDetail and isBuilding and (model.faceCount or 0) > 0 then
                                     local value = model.radius * scale / (BASE_VALUE * sqrt(model.faceCount))
-                                    score = score * max(MIN_VALUE, min(MAX_VALUE, value))
+                                    score = score * max(minimumValue, min(MAX_VALUE, value))
                                 end
                                 keepCandidate(scene, limit, score, id, bytes, offset, x, y, height, scale)
                             end
@@ -193,9 +272,10 @@ function ns.VisitNearbySceneryMaterials(scene, regionKey, camera, highDetail, vi
         return visit(fileID, opaque)
     end
     local nearSpan = highDetail and 4 or NEAR_MODEL_SPAN
+    local stumps = scene.vegetationStumps
     for _, placement in ipairs(scene.candidates) do
         local id = placement.id
-        if not seen[id] then
+        if not seen[id] and not (stumps and isVegetation(id)) then
             local opaque = ns.objectModels[id].kind == "wmo"
             if ns.VisitObjectMaterials(id, opaque, uniqueMaterial) == false then return end
             if camera.span <= nearSpan
@@ -205,7 +285,7 @@ function ns.VisitNearbySceneryMaterials(scene, regionKey, camera, highDetail, vi
     end
 end
 
-local function planNearModels(candidates, camera, budget, highDetail, propReserve)
+local function planNearModels(candidates, camera, budget, highDetail, propReserve, stumps)
     local models = ns.objectModels
     local pixelScale = camera.scale / TILE_YARDS
     local wmoMin = highDetail and 28 or 48
@@ -218,7 +298,7 @@ local function planNearModels(candidates, camera, budget, highDetail, propReserv
         local near = models[candidate.id + NEAR_MODEL_OFFSET]
         local minimumRadius = base.kind == "wmo" and wmoMin or propMin
         if near and near.faceCount and base.faceCount and near.kind == base.kind
-            and near.faceCount > base.faceCount
+            and near.faceCount > base.faceCount and not (stumps and isVegetation(candidate.id))
             and base.radius * candidate.scale * pixelScale >= minimumRadius then
             hasUpgrade = true
             break
@@ -232,7 +312,9 @@ local function planNearModels(candidates, camera, budget, highDetail, propReserv
     local available, props = budget - propReserve, 0
     for _, candidate in ipairs(candidates) do
         local faces = models[candidate.id].faceCount
-        if not faces then
+        if stumps and isVegetation(candidate.id) then
+            faces = STUMP_MODEL.faceCount
+        elseif not faces then
             local model = ns.GetObjectModel(candidate.id)
             faces = model and #model.faces / 3 or 0
         end
@@ -264,7 +346,7 @@ local function planNearModels(candidates, camera, budget, highDetail, propReserv
         local near = models[nearID]
         local minimumRadius = base.kind == "wmo" and wmoMin or propMin
         if near and near.faceCount and base.faceCount and near.kind == base.kind
-            and candidate.reserved
+            and candidate.reserved and not (stumps and isVegetation(candidate.id))
             and base.radius * candidate.scale * pixelScale >= minimumRadius then
             local extra = near.faceCount - base.faceCount
             if extra > 0 and extra <= available and (base.kind == "wmo" or extra <= propRoom) then
@@ -279,7 +361,7 @@ end
 
 -- Keep the relative order, but let every building go ahead of the props.
 -- Return the faces that the props would use.
-local function putBuildingsFirst(scene)
+local function putBuildingsFirst(scene, stumps)
     local candidates, models = scene.candidates, ns.objectModels
     local props = scene.props or {}
     scene.props = props
@@ -292,7 +374,8 @@ local function putBuildingsFirst(scene)
         else
             count = count + 1
             props[count] = candidate
-            faces = faces + (models[candidate.id].faceCount or 0)
+            faces = faces + (stumps and isVegetation(candidate.id) and STUMP_MODEL.faceCount
+                or models[candidate.id].faceCount or 0)
         end
     end
     for index = 1, count do
@@ -400,8 +483,13 @@ local function placeModel(points, candidate, model, camera, project, putFace, re
     return count
 end
 
-function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dragging, budget, project, putFace, putFootprint, highDetail, minimumPitch, adjustHeight)
+local stumpPlacement = { bytes = STUMP_RECORD, offset = 1 }
+
+function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dragging, budget, project, putFace, putFootprint, highDetail, minimumPitch, adjustHeight, options)
     scene.regionKey = nil
+    local byValue = not (options and options.priority == "distance")
+    local stumps = options and options.stumps == true or false
+    scene.vegetationStumps = stumps
     local tiles = regionKey and ns.objectTiles and ns.objectTiles[regionKey]
     local maxScenerySpan = highDetail and 18 or MAX_SCENERY_SPAN
     if not tiles or not ns.objectModels or not ns.GetObjectModel or camera.span > maxScenerySpan
@@ -412,39 +500,56 @@ function ns.AppendScenery(scene, regionKey, camera, left, top, right, bottom, dr
         scene.candidates[index] = nil
     end
     local candidateLimit = dragging and (highDetail and 64 or 24) or (highDetail and 96 or 44)
+    local amount = ns.SceneryAmountFactor(options and options.amount)
+    if amount ~= 1 then
+        candidateLimit = max(MIN_CANDIDATES, floor(candidateLimit * amount + 0.5))
+    end
     -- The viewer supplies its pitch bound only during a close rotation.
     if dragging or camera.span > NEAR_MODEL_SPAN or (minimumPitch and camera.pitch < minimumPitch) then
         minimumPitch = nil
     end
-    scanPlacements(scene, camera, left, top, right, bottom, tiles, candidateLimit, project, highDetail, minimumPitch)
+    scanPlacements(scene, camera, left, top, right, bottom, tiles, candidateLimit, project, highDetail, minimumPitch, byValue)
     scene.regionKey = regionKey
-    -- High detail keeps buildings ahead of props both still and while dragging.
+    -- High detail with value priority keeps buildings ahead of props both
+    -- still and while dragging; distance priority only does so when still.
     -- Only a still view reserves a share of faces for props.
     local propReserve = 0
-    if highDetail then
-        local propFaces = putBuildingsFirst(scene)
+    if highDetail and (byValue or not dragging) then
+        local propFaces = putBuildingsFirst(scene, stumps)
         if not dragging then
             propReserve = min(propFaces, floor(budget * PROP_SHARE))
         end
     end
     local nearSpan = highDetail and 4.0 or NEAR_MODEL_SPAN
     if not dragging and camera.span <= nearSpan then
-        planNearModels(scene.candidates, camera, budget, highDetail, propReserve)
+        planNearModels(scene.candidates, camera, budget, highDetail, propReserve, stumps)
     end
     local count = 0
     for _, candidate in ipairs(scene.candidates) do
-        local model = candidate.nearID and ns.GetObjectModel(candidate.nearID)
-        if not model or #model.faces ~= candidate.nearFaces * 3 then
-            model = ns.GetObjectModel(candidate.id)
-        end
-        local baseInfo = ns.objectModels[candidate.id]
-        local limit = baseInfo.kind == "wmo" and budget - propReserve or budget
-        -- Preserve complete silhouettes when nearing the shared draw limit.
-        if model and #model.faces / 3 <= limit - count then
-            local footprint = baseInfo.kind == "wmo"
-                and (baseInfo.radius * candidate.scale <= 90) and putFootprint
-            local heightOffset = adjustHeight and adjustHeight(candidate.x, candidate.y, candidate.height) or 0
-            count = placeModel(scene.points, candidate, model, camera, project, putFace, budget, count, footprint, heightOffset)
+        if stumps and isVegetation(candidate.id) then
+            if STUMP_MODEL.faceCount <= budget - count then
+                local baseInfo = ns.objectModels[candidate.id]
+                local stump = stumpPlacement
+                stump.id, stump.x, stump.y, stump.height = candidate.id, candidate.x, candidate.y, candidate.height
+                stump.scale = min(STUMP_MAX_RADIUS,
+                    max(STUMP_MIN_RADIUS, baseInfo.radius * candidate.scale * STUMP_RADIUS_SHARE))
+                local heightOffset = adjustHeight and adjustHeight(candidate.x, candidate.y, candidate.height) or 0
+                count = placeModel(scene.points, stump, STUMP_MODEL, camera, project, putFace, budget, count, nil, heightOffset)
+            end
+        else
+            local model = candidate.nearID and ns.GetObjectModel(candidate.nearID)
+            if not model or #model.faces ~= candidate.nearFaces * 3 then
+                model = ns.GetObjectModel(candidate.id)
+            end
+            local baseInfo = ns.objectModels[candidate.id]
+            local limit = baseInfo.kind == "wmo" and budget - propReserve or budget
+            -- Preserve complete silhouettes when nearing the shared draw limit.
+            if model and #model.faces / 3 <= limit - count then
+                local footprint = baseInfo.kind == "wmo"
+                    and (baseInfo.radius * candidate.scale <= 90) and putFootprint
+                local heightOffset = adjustHeight and adjustHeight(candidate.x, candidate.y, candidate.height) or 0
+                count = placeModel(scene.points, candidate, model, camera, project, putFace, budget, count, footprint, heightOffset)
+            end
         end
     end
     return count

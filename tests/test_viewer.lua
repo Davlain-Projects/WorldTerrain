@@ -1139,6 +1139,36 @@ do
     mouseButton = nil
     update()
     assert(not dragging and budget == openBudget, "panning release must restore the detailed city")
+
+    -- Graphics options reach the scene and scale its face budget, always
+    -- inside the viewer's own face caps. Defaults keep today's budgets.
+    local passed
+    ns.AppendScenery = function(_, _, _, _, _, _, _, isDragging, limit, _, _, _, _, _, _, options)
+        dragging, budget, passed = isDragging, limit, options
+        return 0
+    end
+    local defaults = viewer:GetSceneryOptions()
+    assert(defaults.amount == "high" and defaults.priority == "value" and defaults.stumps == false,
+        "graphics options must default to the current behavior")
+    local beforeOptions = redraws
+    viewer:SetSceneryOptions({ amount = "low", priority = "distance", stumps = true })
+    update()
+    assert(redraws > beforeOptions, "changing graphics options must redraw at once")
+    assert(passed and passed.amount == "low" and passed.priority == "distance" and passed.stumps == true,
+        "graphics options must reach the scenery pass")
+    assert(budget < openBudget and budget <= math.floor(8500 * ns.SceneryAmountFactor("low")),
+        "the low preset must shrink the scenery budget")
+    viewer:SetSceneryOptions({ amount = "ultra" })
+    update()
+    assert(budget >= openBudget and budget <= 12288, "ultra may grow the budget only within the face cap")
+    assert(passed.priority == "value" and passed.stumps == false, "missing option keys fall back to defaults")
+    viewer:SetSceneryOptions({ amount = "nonsense", priority = 3 })
+    update()
+    assert(budget == openBudget and passed.amount == "high", "invalid options fall back to the defaults")
+    local beforeSame = redraws
+    viewer:SetSceneryOptions({})
+    update()
+    assert(redraws == beforeSame, "unchanged graphics options must not redraw")
     ns.AppendScenery = append
 end
 viewer:SetViewMode("2d")

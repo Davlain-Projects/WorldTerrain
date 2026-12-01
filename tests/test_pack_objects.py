@@ -11,6 +11,7 @@ import numpy as np
 
 from tools.pack_objects import (
     MAX_SCRIPT, NEAR_MODEL_OFFSET, PLACEMENT, TILE_YARDS, collect, encode_placement, pack, read_prototype,
+    scripts_for,
 )
 
 
@@ -130,6 +131,31 @@ class PackObjectsTest(unittest.TestCase):
             shutil.copy(repo / "WorldTerrain/SceneData.lua", self.addon)
             subprocess.run([lua, str(repo / "tests/test_scene_lod.lua"), str(self.addon),
                             str(repo / "WorldTerrain/SceneObjects.lua")], check=True)
+
+    def test_vegetation_tags_reach_the_lua_metadata_only_when_every_prop_is_classified(self):
+        self.write_rows([[77, 3, "m2", *BASE[3:]], BASE])
+
+        def scripts():
+            models, tiles, counts = collect(self.placements, self.models, self.regions)
+            return "".join(text for _, text in scripts_for(models, tiles, counts["objectMaxRadiusYards"]))
+
+        untagged = scripts()
+        self.assertNotIn("vegetation", untagged)
+        self.assertNotIn("objectVegetationTagged", untagged)
+        with np.load(self.models / "m2/77.npz") as mesh:
+            arrays = dict(mesh)
+        np.savez(self.models / "m2/77.npz", **arrays, vegetation=np.asarray(True))
+        tagged = scripts()
+        self.assertIn("ns.objectVegetationTagged = true", tagged)
+        self.assertRegex(tagged, r"models\[77\] = \{kind=\"m2\",[^\n]*,vegetation=true\}")
+        self.assertNotRegex(tagged, r"models\[14\] = [^\n]*vegetation")
+        np.savez(self.models / "m2/77.npz", **arrays, vegetation=np.asarray(False))
+        rock = scripts()
+        self.assertIn("ns.objectVegetationTagged = true", rock)
+        self.assertNotRegex(rock, r"models\[77\] = [^\n]*vegetation")
+        np.savez(self.models / "m2/77.npz", **arrays, vegetation=np.asarray([True, False]))
+        with self.assertRaisesRegex(ValueError, "vegetation"):
+            scripts()
 
     @unittest.skipUnless(os.environ.get("WORLD_TERRAIN_LUA") or shutil.which("lua"), "Lua 5.1 interpreter required")
     def test_native_decoder_loads_packed_generation(self):

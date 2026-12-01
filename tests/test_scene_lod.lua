@@ -425,4 +425,182 @@ do
     assert(math.abs(shiftedLight - baseLight) < 1e-6,
         "vertical height snapping must not alter face lighting")
 end
+-- Graphics option: object amount presets scale the candidate list. The default
+-- ("high", or no options at all) keeps the tuned 96/64/44/24 limits.
+do
+    fixture(901, 1, 45, "m2")
+    local crowd = {}
+    for index = 1, 200 do crowd[index] = placement(901, 120) end
+    ns.objectTiles.Fixture[0] = table.concat(crowd)
+    camera.span = 0.5
+    local function countDrawn(dragging, highDetail, options)
+        return ns.AppendScenery(scene, "Fixture", camera, 0, 0, 1, 1, dragging, 1000, project,
+            function(sum) return sum + 1 end, nil, highDetail, nil, nil, options)
+    end
+    assert(countDrawn(false, true) == 96 and countDrawn(true, true) == 64, "default high-detail limits must not change")
+    assert(countDrawn(false, false) == 44 and countDrawn(true, false) == 24, "default standard limits must not change")
+    assert(countDrawn(false, true, { amount = "high" }) == 96 and countDrawn(true, true, { amount = "high" }) == 64,
+        "the 'high' preset must reproduce the default behavior")
+    assert(countDrawn(false, true, { amount = "low" }) < countDrawn(false, true, { amount = "medium" }),
+        "the low preset must keep fewer objects than medium")
+    assert(countDrawn(false, true, { amount = "medium" }) < 96, "medium must keep fewer objects than the default")
+    assert(countDrawn(false, true, { amount = "ultra" }) > 96 and countDrawn(true, false, { amount = "ultra" }) > 24,
+        "ultra must keep more objects than the default")
+    assert(countDrawn(false, true, { amount = "bogus" }) == 96, "an unknown preset must fall back to the default")
+    assert(ns.SceneryAmountFactor("high") == 1 and ns.SceneryAmountFactor(nil) == 1
+        and ns.SceneryAmountFactor("low") < ns.SceneryAmountFactor("medium")
+        and ns.SceneryAmountFactor("medium") < 1 and ns.SceneryAmountFactor("ultra") > 1,
+        "the viewer scales its face budget by the same preset factors")
+    ns.objectTiles.Fixture[0] = nil
+end
+
+-- Graphics option: building priority. "value" (default) is the high-detail
+-- ranking; "distance" restores the earlier distance-first ranking.
+do
+    local saved1, saved2 = township[1], township[2]
+    township[1] = placement(1, 120)
+    township[2] = placement(2, 180)
+    fixture(1, 360, 20)
+    fixture(2, 400, 100)
+    ns.objectModels[offset + 1], ns.objectModels[offset + 2] = nil, nil
+    local function drawWith(options)
+        reads = {}
+        ns.objectTiles.Fixture[0] = township[1] .. township[2]
+        camera.span = 0.5
+        local seen = {}
+        ns.AppendScenery(scene, "Fixture", camera, 0, 0, 1, 1, true, 420, project,
+            function(sum, _, _, _, _, key)
+                seen[key] = (seen[key] or 0) + 1
+                return sum + 1
+            end, nil, true, nil, nil, options)
+        return seen
+    end
+    local byValue = drawWith({ priority = "value" })
+    assert(byValue[2] == 400 and not byValue[1], "value priority favors the large dock")
+    local byDistance = drawWith({ priority = "distance" })
+    assert(byDistance[1] == 360 and not byDistance[2], "distance priority keeps the closer building first")
+
+    -- While dragging, distance priority does not move buildings ahead of props.
+    for id = 1, 3 do
+        fixture(id, 100, nil, "m2")
+        fixture(id + 3, 300, 10)
+        ns.objectModels[offset + id], ns.objectModels[offset + id + 3] = nil, nil
+    end
+    local function dragWith(options)
+        ns.objectTiles.Fixture[0] = table.concat(township, "", 1, 6)
+        camera.span = 0.5
+        local seen = {}
+        local sum = ns.AppendScenery(scene, "Fixture", camera, 0, 0, 1, 1, true, 500, project,
+            function(total, _, _, _, _, key)
+                seen[key] = (seen[key] or 0) + 1
+                return total + 1
+            end, nil, true, nil, nil, options)
+        return seen, sum
+    end
+    township[1], township[2] = saved1, saved2
+    local seen, sum = dragWith({ priority = "distance" })
+    assert(sum == 300 and seen[1] == 100 and seen[2] == 100 and seen[3] == 100,
+        "distance priority keeps props in their ranked order while dragging")
+    seen, sum = dragWith(nil)
+    assert(sum == 500 and (seen[4] or seen[5] or seen[6]) == 300, "the default still drags buildings first")
+    for id = 1, 6 do
+        fixture(id, 2)
+        fixture(offset + id, 3)
+    end
+end
+
+-- Graphics option: vegetation stumps. Each tree or bush becomes a short
+-- low-poly trunk at the same place, without decoding the original model.
+do
+    local tree, rock, house, crown = 801, 802, 803, 202050
+    fixture(tree, 60, 12, "m2")
+    fixture(offset + tree, 90, 12, "m2")
+    fixture(rock, 6, 12, "m2")
+    fixture(house, 8, 30, "wmo")
+    fixture(crown, 8, 60, "m2")
+    ns.objectModels[tree].vegetation = true
+    ns.objectModels[crown].vegetation = true
+    ns.objectVegetationTagged = true
+    ns.objectTiles.Fixture[0] = placement(tree, 120) .. placement(rock, 132) .. placement(house, 144)
+        .. placement(crown, 150)
+    camera.span = 0.5
+    local function drawStumps(options, adjust)
+        reads = {}
+        local byColor, heights, sum = {}, {}, 0
+        sum = ns.AppendScenery(scene, "Fixture", camera, 0, 0, 1, 1, false, 400, project,
+            function(total, a, b, c, _, color)
+                byColor[color] = (byColor[color] or 0) + 1
+                if color ~= rock and color ~= house and color ~= tree and color ~= offset + tree then
+                    for _, point in ipairs({ a, b, c }) do heights[#heights + 1] = point.height end
+                end
+                return total + 1
+            end, nil, true, nil, adjust, options)
+        return byColor, heights, sum
+    end
+    local plain = drawStumps(nil)
+    assert((plain[tree] or plain[offset + tree]) and plain[rock] == 6 and plain[house] == 8,
+        "stumps are off by default")
+    local cut, heights, sum = drawStumps({ stumps = true }, function() return -5 end)
+    assert(not cut[tree] and not cut[offset + tree] and not reads[tree] and not reads[offset + tree],
+        "a stumped tree must not decode or draw its original model")
+    assert(cut[rock] == 6 and cut[house] == 8, "rocks and buildings must keep their own models")
+    assert(not cut[crown] and not reads[crown], "giant crowns stay hidden")
+    local stumpFaces = sum - 14
+    assert(stumpFaces == ns.STUMP_FACES and stumpFaces > 0 and stumpFaces <= 20 and stumpFaces < 60,
+        "a stump uses far fewer faces than the tree, got " .. stumpFaces)
+    local colors = 0
+    for color in pairs(cut) do
+        if color ~= rock and color ~= house then colors = colors + 1 end
+    end
+    assert(colors == 2, "a stump has bark sides and a lighter cut top")
+    local low, high = math.huge, -math.huge
+    for _, h in ipairs(heights) do low, high = math.min(low, h), math.max(high, h) end
+    assert(low < -5 and low > -5 - 2 and high > -5 and high < -5 + 4,
+        "the stump must sit on the snapped ground with a short trunk, got " .. low .. ".." .. high)
+
+    -- Materials of stumped vegetation are not queued for loading.
+    local queued = {}
+    local savedVisit = ns.VisitObjectMaterials
+    ns.VisitObjectMaterials = function(id, _, visit) queued[id] = true; return visit(id, true) end
+    ns.VisitNearbySceneryMaterials(scene, "Fixture", camera, true, function() end)
+    assert(not queued[tree] and not queued[offset + tree] and queued[rock] and queued[house],
+        "stumped vegetation must not preload its textures")
+
+    -- Untagged (older) data falls back to the packed cutout-foliage heuristic.
+    ns.objectVegetationTagged = nil
+    ns.objectModels[tree].vegetation = nil
+    ns.HasCutoutFoliage = function(id) return id == tree end
+    cut = drawStumps({ stumps = true })
+    assert(not cut[tree] and not reads[tree] and cut[rock] == 6, "untagged data uses the foliage heuristic")
+    ns.HasCutoutFoliage = nil
+    ns.VisitObjectMaterials = savedVisit
+    ns.objectTiles.Fixture[0] = nil
+end
+
+-- Untagged packs: a prop counts as foliage when at least 30% of its
+-- faces use cutout (alpha-keyed) materials. Only packed blend modes can tell.
+do
+    local data = {}
+    assert(loadfile("WorldTerrain/SceneData.lua"))("WorldTerrain", data)
+    local function pack(id, kind, faceMaterials, blends)
+        local faces = #faceMaterials
+        data.objectModels[id] = { kind = kind, radius = 4, vertexCount = 3, faceCount = faces, materialCount = 2,
+            vertexStep = 1 / 32, uvStep = 1 / 4096 }
+        data.objectModelBytes[id] = string.rep("\0", 18) .. string.rep("\0", 6 * faces) .. string.rep("\0", 6)
+            .. faceMaterials .. string.rep("\0", 8) .. string.rep("\0", 12 * faces) .. (blends or "")
+    end
+    pack(1, "m2", "\1\2\2\2", "\0\1")
+    pack(2, "m2", "\1\1\1\2", "\0\1")
+    pack(3, "m2", "\1\2\2\2", "\0\0")
+    pack(4, "m2", "\1\2\2\2")
+    pack(5, "wmo", "\1\2\2\2", "\0\1")
+    assert(data.HasCutoutFoliage(1) == true, "a prop that is mostly cutout leaves is foliage")
+    assert(data.HasCutoutFoliage(2) == false, "a few cutout faces do not make a prop foliage")
+    assert(data.HasCutoutFoliage(3) == false, "opaque props are not foliage")
+    assert(data.HasCutoutFoliage(4) == false, "legacy packs without blend modes are never guessed")
+    assert(data.HasCutoutFoliage(5) == false, "buildings are never foliage")
+    assert(data.HasCutoutFoliage(6) == false, "unknown models are not foliage")
+    assert(data.GetObjectModel(1).faceCount == 4, "the fixture must stay a valid packed model")
+end
+
 print("Scene near-detail budget and baseline fallback checks passed")
