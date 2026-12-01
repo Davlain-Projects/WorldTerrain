@@ -2110,6 +2110,9 @@ local function installOnMap(map, buttonAnchor, canvas)
     end)
     searchClear:SetScript("OnClick", function()
         searchBox:SetText("")
+        -- OnTextChanged arrives after this handler returns; refresh now so the
+        -- clear button and placeholder update in the same frame.
+        refreshSearchResults()
         closeSearchDropdown(true)
     end)
 

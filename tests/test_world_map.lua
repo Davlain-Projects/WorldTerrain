@@ -205,6 +205,9 @@ local search = assert(WorldTerrainSearch, "quick search box is missing")
 local searchClear = assert(WorldTerrainSearchClear, "search clear button is missing")
 assert(search:IsVisible(), "quick search box should be visible in toolbar")
 search:SetText("Deadmines")
+-- The client delivers OnTextChanged after the calling script returns, as it
+-- does for typed text; deliver it here to check the typed-query state.
+search:GetScript("OnTextChanged")(search, true)
 assert(searchClear:IsVisible(), "search clear button should appear when text is entered")
 searchClear:Click()
 assert(search:GetText() == "" and not searchClear:IsShown(), "search clear button did not clear query")

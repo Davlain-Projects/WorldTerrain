@@ -2,6 +2,9 @@
 -- The simulator loads the project TOC without Questie or SNet. Inject only the
 -- character's active quest log because it has no live server.
 ToggleWorldMap()
+-- Observed NPC markers are off by default; this scenario checks them.
+WorldTerrainSettings.layers = WorldTerrainSettings.layers or {}
+WorldTerrainSettings.layers.npcs = true
 WorldMapFrame.mapID = 1415
 WorldTerrainToggle:Click()
 local overlay = WorldTerrainOverlay
