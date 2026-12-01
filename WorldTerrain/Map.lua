@@ -1204,22 +1204,48 @@ local function buildSearchCatalog(regions)
     return catalog
 end
 
+-- Word-aware hints for service pins that arrive without a serviceType.
+-- "prefix" entries match the start of any word ("subast" -> "subastas");
+-- "word" entries must be the whole word ("inn", never "dinner").
+local SERVICE_HINTS = {
+    { role = "Auctioneer", prefix = { "subast", "auction" } },
+    { role = "Banker", prefix = { "banco", "banquer", "bank" } },
+    { role = "Innkeeper", prefix = { "posad", "tabern", "innkeep" }, word = { "inn" } },
+    { role = "Repair", prefix = { "repar", "repair" } },
+    { role = "Mailbox", prefix = { "buzon", "correo", "mail" } },
+    { role = "Trainer", prefix = { "instructor", "trainer", "maestro" } },
+}
+
+local function hintHasRole(padded, hint)
+    for _, stem in ipairs(hint.prefix or {}) do
+        if padded:find(" " .. stem, 1, true) then return true end
+    end
+    for _, word in ipairs(hint.word or {}) do
+        if padded:find(" " .. word .. " ", 1, true) then return true end
+    end
+    return false
+end
+
 local function inferServiceKeywords(pin)
     if pin.serviceType and SERVICE_ROLE_KEYWORDS[pin.serviceType] then
         return SERVICE_ROLE_KEYWORDS[pin.serviceType]
     end
     local hint = normalizeSearch((pin.description or "") .. " " .. (pin.label or ""))
+    -- Any ASCII punctuation ("<Innkeeper>", "·" neighbours) separates words.
+    local padded = " " .. hint:gsub("[%p%c]", " ") .. " "
     local extra = {}
-    if hint:find("subast", 1, true) or hint:find("auction", 1, true) then extra[#extra + 1] = SERVICE_ROLE_KEYWORDS.Auctioneer end
-    if hint:find("banco", 1, true) or hint:find("bank", 1, true) then extra[#extra + 1] = SERVICE_ROLE_KEYWORDS.Banker end
-    if hint:find("posad", 1, true) or hint:find("tabern", 1, true) or hint:find("inn", 1, true) then extra[#extra + 1] = SERVICE_ROLE_KEYWORDS.Innkeeper end
-    if hint:find("repar", 1, true) or hint:find("repair", 1, true) then extra[#extra + 1] = SERVICE_ROLE_KEYWORDS.Repair end
-    if hint:find("buzon", 1, true) or hint:find("correo", 1, true) or hint:find("mail", 1, true) then extra[#extra + 1] = SERVICE_ROLE_KEYWORDS.Mailbox end
-    if hint:find("instructor", 1, true) or hint:find("trainer", 1, true) or hint:find("maestro", 1, true) then
-        extra[#extra + 1] = SERVICE_ROLE_KEYWORDS["Class Trainer"] .. " " .. SERVICE_ROLE_KEYWORDS["Profession Trainer"]
+    for _, entry in ipairs(SERVICE_HINTS) do
+        if hintHasRole(padded, entry) then
+            if entry.role == "Trainer" then
+                extra[#extra + 1] = SERVICE_ROLE_KEYWORDS["Class Trainer"] .. " " .. SERVICE_ROLE_KEYWORDS["Profession Trainer"]
+            else
+                extra[#extra + 1] = SERVICE_ROLE_KEYWORDS[entry.role]
+            end
+        end
     end
     return table.concat(extra, " ")
 end
+addon.InferServiceKeywords = inferServiceKeywords
 
 local function scoreSearchEntry(entry, query, activeRegion)
     local base = 0

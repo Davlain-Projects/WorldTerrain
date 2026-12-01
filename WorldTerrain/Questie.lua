@@ -434,46 +434,49 @@ local function startServiceIndex(getNPC)
                 for areaID, coords in pairs(spawns) do
                     local ok, uiMapID = pcall(zoneDB.GetUiMapIdByAreaId, zoneDB, areaID)
                     if ok and uiMapID and type(coords) == "table" then
-                        local pt = coords[1]
-                        if type(pt) == "table" and percent(pt[1]) and percent(pt[2]) then
-                            local typeKey = uiMapID .. ":" .. serviceType
-                            local count = countsByMapType[typeKey] or 0
-                            local cellKey = typeKey .. ":" .. math.floor(pt[1] * 0.5) .. ":" .. math.floor(pt[2] * 0.5)
-                            if count < item.cap and not cellsByMapType[cellKey] then
-                                cellsByMapType[cellKey] = true
-                                countsByMapType[typeKey] = count + 1
-                                if name == nil then
-                                    if resolvedAsObject then
-                                        name = queryObjectField(db, entityID, "name") or roleLabel
-                                        subName = ""
+                        -- One ID (a mailbox object above all) can own several
+                        -- spawns per area; each gets the cell dedup and cap.
+                        for _, pt in ipairs(coords) do
+                            if type(pt) == "table" and percent(pt[1]) and percent(pt[2]) then
+                                local typeKey = uiMapID .. ":" .. serviceType
+                                local count = countsByMapType[typeKey] or 0
+                                local cellKey = typeKey .. ":" .. math.floor(pt[1] * 0.5) .. ":" .. math.floor(pt[2] * 0.5)
+                                if count < item.cap and not cellsByMapType[cellKey] then
+                                    cellsByMapType[cellKey] = true
+                                    countsByMapType[typeKey] = count + 1
+                                    if name == nil then
+                                        if resolvedAsObject then
+                                            name = queryObjectField(db, entityID, "name") or roleLabel
+                                            subName = ""
+                                        else
+                                            name = queryNPCField(db, getNPC, entityID, "name") or roleLabel
+                                            subName = queryNPCField(db, getNPC, entityID, "subName") or ""
+                                        end
+                                        if serviceType == "Mailbox" and (name == "" or name == "Mailbox") then
+                                            name = roleLabel
+                                        end
+                                    end
+                                    local desc
+                                    if type(subName) == "string" and subName ~= "" and subName:lower() ~= roleLabel:lower() then
+                                        desc = roleLabel .. " · <" .. subName .. ">"
                                     else
-                                        name = queryNPCField(db, getNPC, entityID, "name") or roleLabel
-                                        subName = queryNPCField(db, getNPC, entityID, "subName") or ""
+                                        desc = roleLabel
                                     end
-                                    if serviceType == "Mailbox" and (name == "" or name == "Mailbox") then
-                                        name = roleLabel
+                                    local list = byMap[uiMapID]
+                                    if not list then
+                                        list = {}
+                                        byMap[uiMapID] = list
                                     end
+                                    list[#list + 1] = {
+                                        mapID = uiMapID, x = pt[1] / 100, y = pt[2] / 100,
+                                        kind = "service", serviceType = serviceType,
+                                        npcID = not isObject and entityID or nil,
+                                        modelNPC = not isObject,
+                                        label = name, description = desc,
+                                        source = "Questie", texture = SERVICE_ICONS[serviceType],
+                                        maxSpan = SERVICE_SPAN, priority = SERVICE_PRIORITY[serviceType] or 8,
+                                    }
                                 end
-                                local desc
-                                if type(subName) == "string" and subName ~= "" and subName:lower() ~= roleLabel:lower() then
-                                    desc = roleLabel .. " · <" .. subName .. ">"
-                                else
-                                    desc = roleLabel
-                                end
-                                local list = byMap[uiMapID]
-                                if not list then
-                                    list = {}
-                                    byMap[uiMapID] = list
-                                end
-                                list[#list + 1] = {
-                                    mapID = uiMapID, x = pt[1] / 100, y = pt[2] / 100,
-                                    kind = "service", serviceType = serviceType,
-                                    npcID = not isObject and entityID or nil,
-                                    modelNPC = not isObject,
-                                    label = name, description = desc,
-                                    source = "Questie", texture = SERVICE_ICONS[serviceType],
-                                    maxSpan = SERVICE_SPAN, priority = SERVICE_PRIORITY[serviceType] or 8,
-                                }
                             end
                         end
                     end

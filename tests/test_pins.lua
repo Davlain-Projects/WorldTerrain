@@ -663,6 +663,36 @@ do
             "selecting active service for '" .. roleQuery .. "' must focus viewer closely")
     end
 
+    -- 2b. Service keyword inference for pins without serviceType matches whole
+    -- words or word prefixes only: "inn" must not hit "dinner", "mail" not "hermail".
+    local infer = assert(mapNs.InferServiceKeywords, "Map.lua must expose InferServiceKeywords for tests")
+    local function inferred(label, description)
+        return infer({ kind = "service", label = label, description = description })
+    end
+    local function has(haystack, needle) return (" " .. haystack .. " "):find(" " .. needle .. " ", 1, true) ~= nil end
+    assert(not has(inferred("Dinner Lady", "Cook"), "innkeeper"), "'dinner' must not infer Innkeeper")
+    assert(not has(inferred("Spinner Grell", "Thread vendor"), "innkeeper"), "'spinner' must not infer Innkeeper")
+    assert(not has(inferred("Hermail Ward", ""), "mailbox"), "'hermail' must not infer Mailbox")
+    assert(not has(inferred("Abanco Pike", ""), "banker"), "'abanco' must not infer Banker")
+    assert(inferred("Dinner Lady", "Cook") == "", "an unrelated NPC must not gain service keywords")
+    assert(has(inferred("Innkeeper Allison", "Innkeeper"), "innkeeper"), "'Innkeeper' must infer Innkeeper")
+    assert(has(inferred("Gryshka", "Posadera · <Innkeeper>"), "posada"), "'<Innkeeper>' and 'Posadera' must infer Innkeeper")
+    assert(has(inferred("Lars", "The Inn"), "innkeeper"), "the word 'Inn' must infer Innkeeper")
+    assert(has(inferred("Brom", "Tabernero"), "innkeeper"), "'Tabernero' must infer Innkeeper")
+    assert(has(inferred("Jaxon", "Casa de subastas"), "auctioneer"), "'subastas' must infer Auctioneer")
+    assert(has(inferred("Jaxon", "Auctioneer"), "auctioneer"), "'Auctioneer' must infer Auctioneer")
+    assert(has(inferred("Koma", "Banco"), "banker"), "'Banco' must infer Banker")
+    assert(has(inferred("Olivia", "<Banker>"), "banker"), "'<Banker>' must infer Banker")
+    assert(has(inferred("Sana", "Reparación"), "repair"), "'Reparación' must infer Repair")
+    assert(has(inferred("Sana", "Repair Vendor"), "repair"), "'Repair' must infer Repair")
+    assert(has(inferred("Buzón de correo", ""), "mailbox"), "'Buzón' must infer Mailbox")
+    assert(has(inferred("Mailbox", ""), "mailbox"), "'Mailbox' must infer Mailbox")
+    assert(has(inferred("Sorek", "Instructor de guerreros"), "trainer"), "'Instructor' must infer trainers")
+    assert(has(inferred("Woo Ping", "Weapon Master Trainer"), "trainer"), "'Trainer' must infer trainers")
+    assert(has(inferred("Ilsa", "Maestro de armas"), "trainer"), "'Maestro' must infer trainers")
+    assert(inferred("x", "y") ~= nil and infer({ serviceType = "Banker" }):find("banco", 1, true),
+        "a known serviceType keeps its fixed keyword list")
+
     -- 3. Accent-insensitive search for dungeons, flights, transports, caves
     search:SetText("bahia")
     assert(results:IsShown(), "accent-insensitive 'bahia' must match Bahía del Botín / Booty Bay")

@@ -174,7 +174,7 @@ do
     local prevLocale, prevFaction, prevClass = GetLocale, UnitFactionGroup, UnitClass
     local prevLoader, prevQuestie = QuestieLoader, Questie
 
-    local function runServiceSuite(localeTag, townsfolkData, withObjectAPI)
+    local function runServiceSuite(localeTag, townsfolkData, withObjectAPI, mailboxSpawns)
         GetLocale = function() return localeTag end
         UnitFactionGroup = function() return "Alliance" end
         UnitClass = function() return "Mage", "MAGE" end
@@ -202,7 +202,7 @@ do
             end,
             QueryObjectSingle = withObjectAPI and function(id, field)
                 if id == 173221 then
-                    if field == "spawns" then return { [1519] = { { 61, 70 } } } end
+                    if field == "spawns" then return mailboxSpawns or { [1519] = { { 61, 70 } } } end
                     if field == "name" then return "Mailbox" end
                 end
             end or nil,
@@ -285,6 +285,35 @@ do
         "Direct townsfolk.townsfolk Mailbox fallback must emit English service pin")
     assert(enByType["Profession Trainer"] and enByType["Profession Trainer"].description:lower():find("profession", 1, true),
         "Direct townsfolk.townsfolk Profession Trainer must emit English service pin")
+
+    -- One mailbox object ID owns many spawns in the same area: every coordinate
+    -- is indexed, same-cell duplicates collapse, and the per-map cap (8) holds.
+    local manySpawns = { [1519] = {
+        { 61, 70 }, { 61.5, 70.5 }, -- same 2% cell: one pin
+        { 30, 40 }, { 34, 44 }, { 38, 48 }, { 42, 52 },
+        { 46, 56 }, { 50, 60 }, { 54, 64 }, { 58, 68 }, { 70, 20 }, -- past the cap
+    } }
+    local multiPins = runServiceSuite("enUS", {
+        factionSpecificTownsfolk = { Alliance = { Mailbox = { 173221 } } },
+    }, true, manySpawns)
+    local mailboxes, seen = 0, {}
+    for _, pin in ipairs(multiPins) do
+        if pin.serviceType == "Mailbox" then
+            mailboxes = mailboxes + 1
+            local key = math.floor(pin.x * 50) .. ":" .. math.floor(pin.y * 50)
+            assert(not seen[key], "mailbox spawns in the same cell must be deduplicated")
+            seen[key] = true
+        end
+    end
+    assert(mailboxes == 8, "every mailbox spawn must be indexed up to the per-map cap, got " .. mailboxes)
+    local twoSpawns = runServiceSuite("enUS", {
+        factionSpecificTownsfolk = { Alliance = { Mailbox = { 173221 } } },
+    }, true, { [1519] = { { 61, 70 }, { 30, 40 } } })
+    local twoCount = 0
+    for _, pin in ipairs(twoSpawns) do
+        if pin.serviceType == "Mailbox" then twoCount = twoCount + 1 end
+    end
+    assert(twoCount == 2, "a second mailbox spawn in the same area must get its own pin, got " .. twoCount)
 
     -- Graceful handling when Townsfolk subtables are nil or empty
     local emptyPins = runServiceSuite("enUS", { townsfolk = {} }, false)
